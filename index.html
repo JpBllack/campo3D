@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Brisa Verde — 3D</title>
+  <link rel="stylesheet" href="./style.css" />
+</head>
+<body>
+  <div id="hud">
+    <div id="camera-badge">Câmera: 3ª Pessoa</div>
+    <div id="controls-bar">
+      <strong>WASD</strong> andar · <strong>Shift</strong> correr · <strong>Espaço</strong> pular · <strong>V</strong> câmera · <strong>Scroll</strong> zoom
+    </div>
+  </div>
+
+  <div id="lock-hint">
+    Clique na tela para controlar a câmera com o mouse (ou arraste) · <strong>ESC</strong> solta
+  </div>
+
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://unpkg.com/three@0.170.0/build/three.module.js",
+        "three/addons/": "https://unpkg.com/three@0.170.0/examples/jsm/"
+      }
+    }
+  </script>
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>

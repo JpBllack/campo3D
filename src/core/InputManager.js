@@ -1,0 +1,130 @@
+export class InputManager {
+  constructor(domElement) {
+    this.domElement = domElement;
+    this.keys = new Set();
+    this._jumpPressed = false;
+    this._toggleCameraPressed = false;
+    this._lookDeltaX = 0;
+    this._lookDeltaY = 0;
+    this._wheelDelta = 0;
+    this._isDragging = false;
+    this._lastX = 0;
+    this._lastY = 0;
+
+    this._onKeyDown = this._onKeyDown.bind(this);
+    this._onKeyUp = this._onKeyUp.bind(this);
+    this._onPointerDown = this._onPointerDown.bind(this);
+    this._onPointerMove = this._onPointerMove.bind(this);
+    this._onPointerUp = this._onPointerUp.bind(this);
+    this._onWheel = this._onWheel.bind(this);
+    this._onBlur = this._onBlur.bind(this);
+
+    window.addEventListener('keydown', this._onKeyDown);
+    window.addEventListener('keyup', this._onKeyUp);
+    window.addEventListener('blur', this._onBlur);
+    domElement.addEventListener('pointerdown', this._onPointerDown);
+    window.addEventListener('pointermove', this._onPointerMove);
+    window.addEventListener('pointerup', this._onPointerUp);
+    domElement.addEventListener('wheel', this._onWheel, { passive: false });
+  }
+
+  _onKeyDown(event) {
+    if (event.code === 'Space') {
+      event.preventDefault();
+      if (!event.repeat) this._jumpPressed = true;
+    }
+    if (event.code === 'KeyV' && !event.repeat) {
+      this._toggleCameraPressed = true;
+    }
+    this.keys.add(event.code);
+  }
+
+  _onKeyUp(event) {
+    this.keys.delete(event.code);
+  }
+
+  _onPointerDown(event) {
+    if (event.button === 0 || event.button === 2) {
+      this._isDragging = true;
+      this._lastX = event.clientX;
+      this._lastY = event.clientY;
+    }
+  }
+
+  _onPointerMove(event) {
+    if (document.pointerLockElement === this.domElement) {
+      this._lookDeltaX += event.movementX;
+      this._lookDeltaY += event.movementY;
+      return;
+    }
+    if (!this._isDragging) return;
+    this._lookDeltaX += event.clientX - this._lastX;
+    this._lookDeltaY += event.clientY - this._lastY;
+    this._lastX = event.clientX;
+    this._lastY = event.clientY;
+  }
+
+  _onPointerUp() {
+    this._isDragging = false;
+  }
+
+  _onWheel(event) {
+    event.preventDefault();
+    this._wheelDelta += Math.sign(event.deltaY) * Math.min(Math.abs(event.deltaY), 120) * 0.015;
+  }
+
+  _onBlur() {
+    this.keys.clear();
+    this._isDragging = false;
+  }
+
+  getMoveAxes() {
+    let x = 0;
+    let z = 0;
+    if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) x -= 1;
+    if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) x += 1;
+    if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) z += 1;
+    if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) z -= 1;
+    return { x, z };
+  }
+
+  isRunning() {
+    return this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
+  }
+
+  consumeJump() {
+    const jumped = this._jumpPressed;
+    this._jumpPressed = false;
+    return jumped;
+  }
+
+  consumeToggleCamera() {
+    const toggled = this._toggleCameraPressed;
+    this._toggleCameraPressed = false;
+    return toggled;
+  }
+
+  consumeLookDelta() {
+    const dx = this._lookDeltaX;
+    const dy = this._lookDeltaY;
+    this._lookDeltaX = 0;
+    this._lookDeltaY = 0;
+    return { dx, dy };
+  }
+
+  consumeWheelDelta() {
+    const delta = this._wheelDelta;
+    this._wheelDelta = 0;
+    return delta;
+  }
+
+  dispose() {
+    window.removeEventListener('keydown', this._onKeyDown);
+    window.removeEventListener('keyup', this._onKeyUp);
+    window.removeEventListener('blur', this._onBlur);
+    this.domElement.removeEventListener('pointerdown', this._onPointerDown);
+    window.removeEventListener('pointermove', this._onPointerMove);
+    window.removeEventListener('pointerup', this._onPointerUp);
+    this.domElement.removeEventListener('wheel', this._onWheel);
+  }
+}
