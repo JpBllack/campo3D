@@ -28,11 +28,11 @@ export const SETTINGS = {
   },
 
   grass: {
-    count: 42000,
+    count: 55000,
     radius: 132,
-    minHeight: 0.2,
-    maxHeight: 0.46,
-    playerClearRadius: 1.28,
+    minHeight: 0.24,
+    maxHeight: 0.5,
+    playerClearRadius: 0.95,
   },
 
   props: {

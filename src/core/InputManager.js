@@ -44,6 +44,10 @@ export class InputManager {
   }
 
   _onPointerDown(event) {
+    if (event.button === 0 && document.pointerLockElement !== this.domElement) {
+      const lock = this.domElement.requestPointerLock?.();
+      lock?.catch?.(() => {});
+    }
     if (event.button === 0 || event.button === 2) {
       this._isDragging = true;
       this._lastX = event.clientX;

@@ -10,43 +10,52 @@ export class Grass {
   }
 
   _buildBladeGeometry() {
-    // Lâmina cônica levemente curvada (3 segmentos verticais) para balançar suavemente ao vento
+    const blades = [
+      { ox:  0.00, oz:  0.00, yaw: 0.0,  hMul: 1.00, wMul: 1.00, lean: 0.12 },
+      { ox: -0.09, oz:  0.04, yaw: 2.1,  hMul: 0.82, wMul: 0.90, lean: 0.16 },
+      { ox:  0.09, oz: -0.03, yaw: -2.0, hMul: 0.88, wMul: 0.92, lean: 0.15 },
+    ];
+
+    const positions = [];
+    const tValues = [];
+
+    const pushVert = (x, y, z, t, b) => {
+      const c = Math.cos(b.yaw);
+      const s = Math.sin(b.yaw);
+      positions.push(
+        x * c - z * s + b.ox,
+        y,
+        x * s + z * c + b.oz
+      );
+      tValues.push(t);
+    };
+
+    for (const b of blades) {
+      const w0 = 0.055 * b.wMul;
+      const w1 = 0.036 * b.wMul;
+      const h1 = 0.52 * b.hMul;
+      const h2 = 1.00 * b.hMul;
+      const z1 = b.lean * 0.35;
+      const z2 = b.lean;
+
+      // Base -> meio
+      pushVert(-w0, 0,  0,  0.0,  b);
+      pushVert( w0, 0,  0,  0.0,  b);
+      pushVert(-w1, h1, z1, 0.52, b);
+
+      pushVert(-w1, h1, z1, 0.52, b);
+      pushVert( w0, 0,  0,  0.0,  b);
+      pushVert( w1, h1, z1, 0.52, b);
+
+      // Meio -> ponta
+      pushVert(-w1, h1, z1, 0.52, b);
+      pushVert( w1, h1, z1, 0.52, b);
+      pushVert(  0, h2, z2, 1.0,  b);
+    }
+
     const geometry = new THREE.BufferGeometry();
-    const positions = new Float32Array([
-      // Segmento inferior
-      -0.045, 0.0, 0.0,
-       0.045, 0.0, 0.0,
-      -0.036, 0.36, 0.015,
-
-      -0.036, 0.36, 0.015,
-       0.045, 0.0, 0.0,
-       0.036, 0.36, 0.015,
-
-      // Segmento médio
-      -0.036, 0.36, 0.015,
-       0.036, 0.36, 0.015,
-      -0.02, 0.72, 0.055,
-
-      -0.02, 0.72, 0.055,
-       0.036, 0.36, 0.015,
-       0.02, 0.72, 0.055,
-
-      // Ponta
-      -0.02, 0.72, 0.055,
-       0.02, 0.72, 0.055,
-       0.0, 1.0, 0.12,
-    ]);
-
-    const tValues = new Float32Array([
-      0.0, 0.0, 0.36,
-      0.36, 0.0, 0.36,
-      0.36, 0.36, 0.72,
-      0.72, 0.36, 0.72,
-      0.72, 0.72, 1.0,
-    ]);
-
-    geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-    geometry.setAttribute('aHeightT', new THREE.BufferAttribute(tValues, 1));
+    geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(positions), 3));
+    geometry.setAttribute('aHeightT', new THREE.BufferAttribute(new Float32Array(tValues), 1));
     return geometry;
   }
 
@@ -78,7 +87,7 @@ export class Grass {
       attempts++;
       const angle = rng() * Math.PI * 2;
       // Distribuição mais densa no campo central e mais esparsa nas encostas altas
-      const r = Math.pow(rng(), 0.62) * radius;
+      const r = Math.pow(rng(), 0.78) * radius;
       const x = Math.cos(angle) * r;
       const z = Math.sin(angle) * r;
 
@@ -93,7 +102,7 @@ export class Grass {
 
       const heightBoost = smoothstep(0.25, 0.85, densityMask);
       const bladeHeight = minHeight + (maxHeight - minHeight) * (0.28 + rng() * 0.72 * (0.75 + heightBoost * 0.35));
-      const bladeWidth = 0.85 + rng() * 0.7;
+      const bladeWidth = 1.05 + rng() * 0.75;
 
       offsets.push(x, y - 0.025, z);
       scales.push(bladeWidth, bladeHeight);
@@ -152,7 +161,7 @@ export class Grass {
           vec3 local = position;
           local.x *= aScale.x;
           local.y *= aScale.y;
-          local.z *= aScale.y;
+          local.z *= aScale.x;
 
           float c = cos(aRot);
           float s = sin(aRot);
