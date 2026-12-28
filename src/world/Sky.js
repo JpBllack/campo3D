@@ -7,6 +7,10 @@ export class Sky {
     this.sunDirection = new THREE.Vector3(...settings.sky.sunDirection).normalize();
     this.group = new THREE.Group();
     this.clouds = [];
+    this._stormIntensity = 0;
+
+    this._baseSunColor = new THREE.Color(0xfff8d6);
+    this._stormSunColor = new THREE.Color(0xdce8f0);
 
     this._buildDome();
     this._buildSun();
@@ -16,15 +20,24 @@ export class Sky {
   }
 
   _buildDome() {
+    this._baseTopColor = new THREE.Color(0x2d82d6);
+    this._baseMidColor = new THREE.Color(0x7ac3f2);
+    this._baseHorizonColor = new THREE.Color(0xd2eefc);
+
+    this._stormTopColor = new THREE.Color(0x9ab0bf);
+    this._stormMidColor = new THREE.Color(0xc8d9e3);
+    this._stormHorizonColor = new THREE.Color(0xe4f1f8);
+
     const geometry = new THREE.SphereGeometry(this.settings.sky.radius, 32, 20);
     const material = new THREE.ShaderMaterial({
       side: THREE.BackSide,
       depthWrite: false,
       uniforms: {
-        uTopColor: { value: new THREE.Color(0x2d82d6) },
-        uMidColor: { value: new THREE.Color(0x7ac3f2) },
-        uHorizonColor: { value: new THREE.Color(0xd2eefc) },
+        uTopColor: { value: this._baseTopColor.clone() },
+        uMidColor: { value: this._baseMidColor.clone() },
+        uHorizonColor: { value: this._baseHorizonColor.clone() },
         uSunDir: { value: this.sunDirection.clone() },
+        uSunIntensity: { value: 1.0 },
       },
       vertexShader: /* glsl */ `
         varying vec3 vWorldDir;
@@ -38,23 +51,28 @@ export class Sky {
         uniform vec3 uMidColor;
         uniform vec3 uHorizonColor;
         uniform vec3 uSunDir;
+        uniform float uSunIntensity;
         varying vec3 vWorldDir;
 
         void main() {
-          float h = clamp(vWorldDir.y, 0.0, 1.0);
-          vec3 sky = mix(uHorizonColor, uMidColor, smoothstep(0.0, 0.34, h));
-          sky = mix(sky, uTopColor, smoothstep(0.28, 0.9, h));
+          vec3 dir = normalize(vWorldDir);
+          float h = clamp(dir.y, 0.0, 1.0);
 
-          float sunDot = max(dot(normalize(vWorldDir), normalize(uSunDir)), 0.0);
+          vec3 skyColor = mix(uHorizonColor, uMidColor, smoothstep(0.0, 0.34, h));
+          skyColor = mix(skyColor, uTopColor, smoothstep(0.28, 0.9, h));
+
+          float sunDot = max(dot(dir, normalize(uSunDir)), 0.0001);
           float halo = pow(sunDot, 12.0) * 0.25;
           float core = pow(sunDot, 220.0) * 0.95;
-          sky += vec3(1.0, 0.96, 0.82) * (halo + core);
+          skyColor += vec3(1.0, 0.96, 0.82) * (halo + core) * uSunIntensity;
 
-          gl_FragColor = vec4(sky, 1.0);
+          gl_FragColor = vec4(skyColor, 1.0);
         }
       `,
     });
 
+    this.domeMaterial = material;
+    this.domeUniforms = material.uniforms;
     this.dome = new THREE.Mesh(geometry, material);
     this.group.add(this.dome);
   }
@@ -62,25 +80,37 @@ export class Sky {
   _buildSun() {
     const sunGeom = new THREE.SphereGeometry(18, 16, 12);
     const sunMat = new THREE.MeshBasicMaterial({
-      color: 0xfff8d6,
+      color: this._baseSunColor.clone(),
+      transparent: true,
+      opacity: 1.0,
       fog: false,
       depthWrite: false,
     });
     const sun = new THREE.Mesh(sunGeom, sunMat);
     sun.position.copy(this.sunDirection).multiplyScalar(this.settings.sky.radius * 0.84);
+
+    this.sunMaterial = sunMat;
+    this.sun = sun;
     this.group.add(sun);
   }
 
   _buildClouds() {
     const rng = createSeededRandom(this.settings.seed + 505);
     const puffGeom = new THREE.IcosahedronGeometry(1, 2);
+
+    this._baseCloudColor = new THREE.Color(0xffffff);
+    this._stormCloudColor = new THREE.Color(0xc5d4df);
+    this._baseCloudOpacity = 0.9;
+    this._stormCloudOpacity = 0.52;
+
     const cloudMat = new THREE.MeshBasicMaterial({
-      color: 0xffffff,
+      color: this._baseCloudColor.clone(),
       transparent: true,
-      opacity: 0.9,
+      opacity: this._baseCloudOpacity,
       fog: false,
       depthWrite: false,
     });
+    this.cloudMaterial = cloudMat;
 
     const count = this.settings.sky.cloudCount;
     for (let i = 0; i < count; i++) {
@@ -115,6 +145,35 @@ export class Sky {
 
       this.group.add(cloud);
       this.clouds.push(cloud);
+    }
+  }
+
+  setStormIntensity(intensity) {
+    if (!this.domeUniforms) return;
+    const i = THREE.MathUtils.clamp(intensity, 0, 1);
+    this._stormIntensity = i;
+
+    this.domeUniforms.uTopColor.value.lerpColors(this._baseTopColor, this._stormTopColor, i);
+    this.domeUniforms.uMidColor.value.lerpColors(this._baseMidColor, this._stormMidColor, i);
+    this.domeUniforms.uHorizonColor.value.lerpColors(
+      this._baseHorizonColor,
+      this._stormHorizonColor,
+      i
+    );
+    this.domeUniforms.uSunIntensity.value = 1.0 - i * 0.85;
+
+    if (this.sunMaterial) {
+      this.sunMaterial.opacity = 1.0 - i * 0.8;
+      this.sunMaterial.color.lerpColors(this._baseSunColor, this._stormSunColor, i);
+    }
+
+    if (this.cloudMaterial) {
+      this.cloudMaterial.color.lerpColors(this._baseCloudColor, this._stormCloudColor, i);
+      this.cloudMaterial.opacity = THREE.MathUtils.lerp(
+        this._baseCloudOpacity,
+        this._stormCloudOpacity,
+        i
+      );
     }
   }
 

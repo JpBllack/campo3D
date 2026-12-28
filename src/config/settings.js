@@ -20,6 +20,11 @@ export const SETTINGS = {
     radius: 460,
     sunDirection: [0.48, 0.56, -0.67],
     cloudCount: 16,
+    time: {
+      // Time of day in radians (0 = sunrise, π/2 = noon, π = sunset, 3π/2 = midnight)
+      // Animation runs continuously based on elapsed time
+      speed: 0.5, // radians per second
+    },
   },
 
   fog: {
@@ -70,5 +75,15 @@ export const SETTINGS = {
     thirdDefaultPitch: 0.3,
     firstMaxPitch: 1.32,
     sensitivity: 0.0044,
+  },
+
+  windBoundary: {
+    startRadius: 192,
+    maxRadius: 238,
+    pushSpeed: 14.5,
+    gustStrength: 3.8,
+    fogColor: 0xe4f1f8,
+    maxFogDensity: 0.024,
+    cameraShake: 0.055,
   },
 };

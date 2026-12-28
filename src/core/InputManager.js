@@ -36,6 +36,9 @@ export class InputManager {
     if (event.code === 'KeyV' && !event.repeat) {
       this._toggleCameraPressed = true;
     }
+    if (event.code === 'KeyD' && !event.repeat && event.shiftKey) {
+      this._debugTogglePressed = true;
+    }
     this.keys.add(event.code);
   }
 
@@ -105,6 +108,12 @@ export class InputManager {
   consumeToggleCamera() {
     const toggled = this._toggleCameraPressed;
     this._toggleCameraPressed = false;
+    return toggled;
+  }
+
+  consumeDebugToggle() {
+    const toggled = this._debugTogglePressed;
+    this._debugTogglePressed = false;
     return toggled;
   }
 

@@ -351,15 +351,15 @@ export class Props {
 
     // 1) Caule + duas folhinhas fincados no solo
     const greenParts = [];
-    const stemMat = new THREE.Matrix4().makeTranslation(0, 0.1, 0);
-    const stemGeo = new THREE.CylinderGeometry(0.015, 0.022, 0.34, 5);
+    const stemMat = new THREE.Matrix4().makeTranslation(0, 0.16, 0);
+    const stemGeo = new THREE.CylinderGeometry(0.017, 0.025, 0.48, 5);
     greenParts.push({ geometry: stemGeo, matrix: stemMat, color: new THREE.Color(0x3a8c32) });
     stemGeo.dispose();
 
-    const leafGeo = new THREE.SphereGeometry(0.055, 5, 4);
+    const leafGeo = new THREE.SphereGeometry(0.062, 5, 4);
     for (const side of [-1, 1]) {
       const m = new THREE.Matrix4().compose(
-        new THREE.Vector3(side * 0.05, 0.08, 0),
+        new THREE.Vector3(side * 0.058, 0.14, 0),
         new THREE.Quaternion().setFromEuler(new THREE.Euler(0.2, 0, side * -0.75)),
         new THREE.Vector3(1.4, 0.32, 0.65)
       );
@@ -374,12 +374,12 @@ export class Props {
 
     // 2) Anel com 5 pétalas inclinadas no topo do caule
     const petalParts = [];
-    const singlePetal = new THREE.SphereGeometry(0.09, 6, 5);
+    const singlePetal = new THREE.SphereGeometry(0.11, 6, 5);
     for (let p = 0; p < 5; p++) {
       const a = (p / 5) * Math.PI * 2;
-      const pos = new THREE.Vector3(Math.cos(a) * 0.095, 0.275, Math.sin(a) * 0.095);
-      const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, -a, -0.32));
-      const scl = new THREE.Vector3(1.25, 0.26, 0.82);
+      const pos = new THREE.Vector3(Math.cos(a) * 0.115, 0.39, Math.sin(a) * 0.115);
+      const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, -a, -0.24));
+      const scl = new THREE.Vector3(1.28, 0.28, 0.86);
       petalParts.push({
         geometry: singlePetal,
         matrix: new THREE.Matrix4().compose(pos, q, scl),
@@ -395,9 +395,9 @@ export class Props {
     });
 
     // 3) Miolo arredondado central
-    const centerGeometry = new THREE.SphereGeometry(0.052, 6, 5);
+    const centerGeometry = new THREE.SphereGeometry(0.064, 6, 5);
     centerGeometry.scale(1.0, 0.68, 1.0);
-    centerGeometry.translate(0, 0.292, 0);
+    centerGeometry.translate(0, 0.41, 0);
     const centerMaterial = new THREE.MeshStandardMaterial({
       color: 0xffd24a,
       roughness: 0.55,
@@ -420,12 +420,37 @@ export class Props {
     const tiltQuat = new THREE.Quaternion();
 
     for (let i = 0; i < flowerCount; i++) {
-      let placed = false;
-      for (let attempt = 0; attempt < 15; attempt++) {
-        const angle = rng() * Math.PI * 2;
-        const r = 4 + Math.pow(rng(), 0.68) * 112;
-        const x = Math.cos(angle) * r;
-        const z = Math.sin(angle) * r;
+      let guard = 0;
+    while (transforms.length < flowerCount && guard < flowerCount * 2) {
+      guard++;
+      const angle = rng() * Math.PI * 2;
+      const r = 3.5 + Math.pow(rng(), 0.78) * 108;
+      const cx = Math.cos(angle) * r;
+      const cz = Math.sin(angle) * r;
+      const cy = this.terrain.getHeight(cx, cz);
+
+      if (cy > snowLimit) continue;
+      this.terrain.getNormal(cx, cz, normal);
+      if (normal.y < 0.82) continue;
+
+      let patchInRock = false;
+      for (const rock of this.rocks) {
+        if (Math.hypot(cx - rock.x, cz - rock.z) < rock.approxRadius + 0.35) {
+          patchInRock = true;
+          break;
+        }
+      }
+      if (patchInRock) continue;
+
+      const baseColor = new THREE.Color(palette[Math.floor(rng() * palette.length)]);
+      const patchSize = 3 + Math.floor(rng() * 3); // 3 a 5 flores por canteiro
+      const baseAngle = rng() * Math.PI * 2;
+
+      for (let f = 0; f < patchSize && transforms.length < flowerCount; f++) {
+        const fAngle = baseAngle + (f / patchSize) * Math.PI * 2 + (rng() - 0.5) * 0.55;
+        const fDist = f === 0 ? rng() * 0.12 : 0.58 + rng() * 0.72;
+        const x = cx + Math.cos(fAngle) * fDist;
+        const z = cz + Math.sin(fAngle) * fDist;
         const y = this.terrain.getHeight(x, z);
 
         if (y > snowLimit) continue;
@@ -441,20 +466,24 @@ export class Props {
         }
         if (insideRock) continue;
 
-        const scale = 0.85 + rng() * 0.52;
+        const scale = 0.9 + rng() * 0.46;
         dummy.position.set(x, y - 0.035, z);
         alignQuat.setFromUnitVectors(UP, normal);
-        tiltQuat.setFromEuler(new THREE.Euler((rng() - 0.5) * 0.24, rng() * Math.PI * 2, (rng() - 0.5) * 0.24));
+        tiltQuat.setFromEuler(new THREE.Euler((rng() - 0.5) * 0.22, rng() * Math.PI * 2, (rng() - 0.5) * 0.22));
         dummy.quaternion.copy(alignQuat).multiply(tiltQuat);
         dummy.scale.setScalar(scale);
         dummy.updateMatrix();
 
         transforms.push(dummy.matrix.clone());
-        flowerColors.push(new THREE.Color(palette[Math.floor(rng() * palette.length)]));
-        placed = true;
-        break;
+        flowerColors.push(
+          baseColor.clone().offsetHSL(
+            (rng() - 0.5) * 0.025,
+            (rng() - 0.5) * 0.06,
+            (rng() - 0.5) * 0.06
+          )
+        );
       }
-      if (!placed) continue;
+    }
     }
 
     const total = transforms.length;

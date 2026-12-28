@@ -37,6 +37,8 @@ export class Player {
     this.walkCycle = 0;
     this.supportY = this.position.y;
     this.supportNormal = new THREE.Vector3(0, 1, 0);
+    this.windStrength = 0;
+    this._windTime = 0;
 
     this.group = new THREE.Group();
     this.bodyPivot = new THREE.Group();
@@ -50,7 +52,7 @@ export class Player {
   }
 
   _buildCharacter() {
-    const tunicMat = new THREE.MeshStandardMaterial({ color: 0x1e8f3c, roughness: 0.78 });
+    const tunicMat = new THREE.MeshStandardMaterial({ color: 0xadd8e6, roughness: 0.78 });
     const tunicDarkMat = new THREE.MeshStandardMaterial({ color: 0x14692b, roughness: 0.85 });
     const skinMat = new THREE.MeshStandardMaterial({ color: 0xf1c7a5, roughness: 0.68 });
     const leatherMat = new THREE.MeshStandardMaterial({ color: 0x6f4324, roughness: 0.82 });
@@ -124,6 +126,7 @@ export class Player {
     packGroup.add(clasp);
 
     this.bodyPivot.add(packGroup);
+    this.packGroup = packGroup;
 
     // Ombros arredondados + braços articulados fora do tronco
     this.leftArm = this._buildArm(tunicMat, skinMat, leatherMat, cast, -1);
@@ -299,6 +302,30 @@ export class Player {
     this.position.z += this.velocity.z * dt;
     this.position.y += this.velocity.y * dt;
 
+    // Vento forte progressivo perto das bordas externas do mapa
+    const windCfg = this.settings.windBoundary;
+    const distFromCenter = Math.hypot(this.position.x, this.position.z);
+    let windFactor = 0;
+
+    if (windCfg && distFromCenter > windCfg.startRadius) {
+      const t = clamp(
+        (distFromCenter - windCfg.startRadius) / (windCfg.maxRadius - windCfg.startRadius),
+        0,
+        1
+      );
+      windFactor = t * t * (3 - 2 * t);
+
+      this._windTime += dt;
+      const gustWave = 0.5 + 0.5 * Math.sin(this._windTime * 2.9 + Math.sin(this._windTime * 1.1) * 1.4);
+      const push = windFactor * (windCfg.pushSpeed + gustWave * windCfg.gustStrength);
+
+      const invDist = 1 / distFromCenter;
+      this.position.x += -this.position.x * invDist * push * dt;
+      this.position.z += -this.position.z * invDist * push * dt;
+    }
+
+    this.windStrength = windFactor;
+
     // Apenas a margem extrema da malha do mapa trava — montanhas estão liberadas
     const halfLimit = this.terrain.getHalfLimit();
     this.position.x = clamp(this.position.x, -halfLimit, halfLimit);
@@ -347,6 +374,12 @@ export class Player {
     this.group.rotation.y = this.facingYaw;
 
     this._animate(dt, horizSpeed);
+
+    // Balanço da mochila e da cabeça/chapéu na corrida
+    const sway = this.grounded ? clamp((horizSpeed - 1) / cfg.runSpeed, 0, 1) : 0;
+    this.packGroup.position.y = 0.9 + Math.abs(Math.sin(this.walkCycle)) * 0.045 * sway;
+    this.packGroup.rotation.z = Math.sin(this.walkCycle) * 0.12 * sway;
+    this.headGroup.rotation.z = Math.sin(this.walkCycle - 0.6) * 0.07 * sway;
     this._updateContactShadow();
   }
 

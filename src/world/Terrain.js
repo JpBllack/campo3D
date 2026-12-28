@@ -44,7 +44,8 @@ export class Terrain {
       (foothills * shoulder * 16 + ridgeMask * ridge * mountainPeakHeight * directionalBias) *
       rimFalloff;
 
-    return rolling + micro + mountainHeight;
+    // Falésia: a borda externa despenca até o mar
+    return THREE.MathUtils.lerp(rolling + micro + mountainHeight, -16, smoothstep(236, 254, dist));
   }
 
   _buildMesh() {
