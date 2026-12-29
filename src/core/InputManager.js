@@ -4,6 +4,10 @@ export class InputManager {
     this.keys = new Set();
     this._jumpPressed = false;
     this._toggleCameraPressed = false;
+    this._cycleRightPressed = false;
+    this._cycleLeftPressed = false;
+    this._cycleBackPressed = false;
+    this._toggleInventoryPressed = false;
     this._lookDeltaX = 0;
     this._lookDeltaY = 0;
     this._wheelDelta = 0;
@@ -18,6 +22,10 @@ export class InputManager {
     this._onPointerUp = this._onPointerUp.bind(this);
     this._onWheel = this._onWheel.bind(this);
     this._onBlur = this._onBlur.bind(this);
+
+    // Cycle control state
+    this._cycleEnabled = true;  // Default: cycle is enabled
+    this._cycleSpeed = 1.0;     // Default speed multiplier
 
     window.addEventListener('keydown', this._onKeyDown);
     window.addEventListener('keyup', this._onKeyUp);
@@ -36,8 +44,32 @@ export class InputManager {
     if (event.code === 'KeyV' && !event.repeat) {
       this._toggleCameraPressed = true;
     }
-    if (event.code === 'KeyD' && !event.repeat && event.shiftKey) {
-      this._debugTogglePressed = true;
+    if (event.code === 'KeyQ' && !event.repeat) {
+      this._cycleRightPressed = true;
+    }
+    if (event.code === 'KeyE' && !event.repeat) {
+      this._cycleLeftPressed = true;
+    }
+    if (event.code === 'KeyB' && !event.repeat) {
+      this._cycleBackPressed = true;
+    }
+    if (event.code === 'KeyI' && !event.repeat) {
+      this._toggleInventoryPressed = true;
+    }
+    if (event.code === 'KeyG' && event.shiftKey && !event.repeat) {
+      this._modMenuTogglePressed = true;
+    }
+    // Cycle control keys
+    if (!event.repeat) {
+      if (event.code === 'BracketLeft') { // [ key: decrease speed
+        this._cycleSpeed = Math.max(0.1, this._cycleSpeed - 0.1);
+      }
+      if (event.code === 'BracketRight') { // ] key: increase speed
+        this._cycleSpeed = Math.min(10, this._cycleSpeed + 0.1);
+      }
+      if (event.code === 'KeyN') { // N key: toggle cycle on/off
+        this._cycleEnabled = !this._cycleEnabled;
+      }
     }
     this.keys.add(event.code);
   }
@@ -111,10 +143,42 @@ export class InputManager {
     return toggled;
   }
 
-  consumeDebugToggle() {
-    const toggled = this._debugTogglePressed;
-    this._debugTogglePressed = false;
+  consumeCycleRight() {
+    const v = this._cycleRightPressed;
+    this._cycleRightPressed = false;
+    return v;
+  }
+
+  consumeCycleLeft() {
+    const v = this._cycleLeftPressed;
+    this._cycleLeftPressed = false;
+    return v;
+  }
+
+  consumeCycleBack() {
+    const v = this._cycleBackPressed;
+    this._cycleBackPressed = false;
+    return v;
+  }
+
+  consumeInventoryToggle() {
+    const v = this._toggleInventoryPressed;
+    this._toggleInventoryPressed = false;
+    return v;
+  }
+
+  consumeModMenuToggle() {
+    const toggled = this._modMenuTogglePressed;
+    this._modMenuTogglePressed = false;
     return toggled;
+  }
+
+  getCycleEnabled() {
+    return this._cycleEnabled;
+  }
+
+  getCycleSpeed() {
+    return this._cycleSpeed;
   }
 
   consumeLookDelta() {

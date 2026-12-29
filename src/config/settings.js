@@ -1,7 +1,17 @@
 import * as THREE from 'three';
 
+const urlSeed = (() => {
+  try {
+    const raw = new URLSearchParams(window.location.search).get('seed');
+    const parsed = raw ? parseInt(raw, 10) : NaN;
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 4207;
+  } catch {
+    return 4207;
+  }
+})();
+
 export const SETTINGS = {
-  seed: 4207,
+  seed: urlSeed,
 
   world: {
     size: 520,
@@ -21,9 +31,9 @@ export const SETTINGS = {
     sunDirection: [0.48, 0.56, -0.67],
     cloudCount: 16,
     time: {
-      // Time of day in radians (0 = sunrise, π/2 = noon, π = sunset, 3π/2 = midnight)
-      // Animation runs continuously based on elapsed time
-      speed: 0.5, // radians per second
+      // Ciclo dia/noite em radianos: 0 = amanhecer, π/2 = meio-dia, π = pôr do sol, 3π/2 = meia-noite
+      // Duração do dia completo = 2π / speed. 0.05 ≈ 2 minutos por ciclo.
+      speed: 0.05, // radianos por segundo (base)
     },
   },
 
@@ -60,7 +70,7 @@ export const SETTINGS = {
     runSpeed: 11.4,
     jumpSpeed: 9.4,
     gravity: 24.0,
-    stepHeight: 0.65,
+    stepHeight: 0.35,
     eyeHeight: 1.48,
     coyoteTime: 0.12,
     jumpBuffer: 0.12,

@@ -27,5 +27,68 @@
     }
   </script>
   <script type="module" src="./src/main.js"></script>
+
+  <!-- Botão de pause no canto superior direito -->
+<button
+  id="pause-btn"
+  class="pause-btn"
+  type="button"
+  aria-label="Pausar jogo"
+  aria-pressed="false"
+  title="Pausar (P ou ESC)"
+>
+  <span id="pause-btn-icon" aria-hidden="true">❚❚</span>
+</button>
+
+<!-- Overlay do menu de pause -->
+<div id="pause-overlay" class="pause-overlay" hidden>
+  <div
+    class="pause-card"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="pause-title"
+  >
+    <div class="pause-header">
+      <h2 id="pause-title">Jogo pausado</h2>
+      <p class="pause-subtitle">Pressione ESC ou P para continuar</p>
+    </div>
+
+    <div class="pause-actions">
+      <button id="pause-resume-btn" class="pause-action pause-action--primary" type="button">
+        Continuar
+      </button>
+      <button id="pause-respawn-btn" class="pause-action" type="button">
+        Voltar ao início
+      </button>
+      <button id="pause-mute-btn" class="pause-action" type="button" aria-pressed="false">
+        Som: Ligado
+      </button>
+    </div>
+
+    <label class="pause-setting" for="pause-sens-slider">
+      <div class="pause-setting__row">
+        <span>Sensibilidade da câmera</span>
+        <strong id="pause-sens-value">1.0×</strong>
+      </div>
+      <input
+        id="pause-sens-slider"
+        type="range"
+        min="0.3"
+        max="2.5"
+        step="0.1"
+        value="1.0"
+      />
+    </label>
+
+    <div class="pause-controls">
+      <span><kbd>WASD</kbd> andar</span>
+      <span><kbd>Shift</kbd> correr</span>
+      <span><kbd>Espaço</kbd> pular</span>
+      <span><kbd>V</kbd> câmera</span>
+      <span><kbd>Scroll</kbd> zoom</span>
+    </div>
+  </div>
+</div>
+
 </body>
 </html>

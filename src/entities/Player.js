@@ -1,7 +1,14 @@
 import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { clamp } from '../core/noise.js';
 
 const UP = new THREE.Vector3(0, 1, 0);
+
+const MODEL_PATH = './assets/models/KayKit_Adventurers_2.0_FREE/Characters/gltf/Rogue.glb';
+const ANIM_PATHS = [
+  './assets/models/KayKit_Adventurers_2.0_FREE/Animations/gltf/Rig_Medium/Rig_Medium_General.glb',
+  './assets/models/KayKit_Adventurers_2.0_FREE/Animations/gltf/Rig_Medium/Rig_Medium_MovementBasic.glb',
+];
 
 function createContactShadowTexture() {
   const canvas = document.createElement('canvas');
@@ -39,16 +46,249 @@ export class Player {
     this.supportNormal = new THREE.Vector3(0, 1, 0);
     this.windStrength = 0;
     this._windTime = 0;
+    this._stepVisualOffset = 0;
 
     this.group = new THREE.Group();
     this.bodyPivot = new THREE.Group();
     this.group.add(this.bodyPivot);
 
+    this.fallbackGroup = new THREE.Group();
+    this.bodyPivot.add(this.fallbackGroup);
     this._buildCharacter();
+
+    this.model = null;
+    this.mixer = null;
+    this.actions = {};
+    this.currentActionName = null;
+    this.bones = {};
+    this.equipped = { right: null, left: null, back: null };
+    this._equippedMeshes = { right: null, left: null, back: null };
+    this._pendingEquip = {};
+    this._loadModelAndAnimations();
+
     this._buildContactShadow(scene);
 
     this.group.position.copy(this.position);
     scene.add(this.group);
+  }
+
+  async _loadModelAndAnimations() {
+    const loader = new GLTFLoader();
+
+    try {
+      const [charGltf, ...animGltfs] = await Promise.all([
+        loader.loadAsync(MODEL_PATH),
+        ...ANIM_PATHS.map((path) => loader.loadAsync(path)),
+      ]);
+
+      const model = charGltf.scene;
+
+      model.traverse((child) => {
+        if (child.isMesh) {
+          child.castShadow = true;
+          child.receiveShadow = true;
+          if (child.isSkinnedMesh) {
+            child.frustumCulled = false;
+          }
+        }
+      });
+
+      const box = new THREE.Box3().setFromObject(model);
+      const size = new THREE.Vector3();
+      box.getSize(size);
+
+      const targetHeight = 1.72;
+      if (size.y > 0.001) {
+        const scale = targetHeight / size.y;
+        model.scale.setScalar(scale);
+        model.updateMatrixWorld(true);
+      }
+
+      const scaledBox = new THREE.Box3().setFromObject(model);
+      model.position.y -= scaledBox.min.y;
+
+      this.model = model;
+      this.bodyPivot.add(model);
+      this.fallbackGroup.visible = false;
+      this._detectEquipmentBones(model);
+      for (const slot of ['right', 'left', 'back']) {
+        if (this._pendingEquip[slot]) {
+          const { itemDef, templateScene } = this._pendingEquip[slot];
+          delete this._pendingEquip[slot];
+          this.equipItem(slot, itemDef, templateScene);
+        }
+      }
+
+      const allClips = [
+        ...(charGltf.animations || []),
+        ...animGltfs.flatMap((g) => g.animations || []),
+      ];
+
+      console.log('[Player] Clipes carregados:', allClips.map((c) => c.name));
+
+      if (allClips.length > 0) {
+        this.mixer = new THREE.AnimationMixer(model);
+
+        const pickClip = (candidates, keyword) => {
+          for (const name of candidates) {
+            const exact = allClips.find((c) => c.name.toLowerCase() === name);
+            if (exact) return exact;
+          }
+          return allClips.find((c) => c.name.toLowerCase().includes(keyword)) || null;
+        };
+
+        const clipMap = {
+          idle: pickClip(['idle_a', 'idle', 'idle_b'], 'idle'),
+          walk: pickClip(['walking_a', 'walking_b', 'walk_a', 'walk'], 'walk'),
+          run: pickClip(['running_a', 'running_b', 'run_a', 'run'], 'run'),
+          jump: pickClip(['jump_start', 'jump_full_short', 'jump_idle', 'jump'], 'jump'),
+          fall: pickClip(['jump_idle', 'falling', 'fall'], 'fall'),
+        };
+
+        for (const [state, clip] of Object.entries(clipMap)) {
+          if (!clip) continue;
+          const action = this.mixer.clipAction(clip);
+          if (state === 'jump') {
+            action.setLoop(THREE.LoopOnce, 1);
+            action.clampWhenFinished = true;
+          } else {
+            action.setLoop(THREE.LoopRepeat, Infinity);
+          }
+          this.actions[state] = action;
+        }
+
+        if (!this.actions.fall && this.actions.jump) {
+          this.actions.fall = this.actions.jump;
+        }
+
+        console.log('[Player] Estados mapeados:', Object.keys(this.actions));
+        this._playAction('idle', 0.0, 1.0);
+      }
+    } catch (err) {
+      console.error('[Player] Erro ao carregar Rogue.glb / animações:', err);
+    }
+  }
+
+  _playAction(name, fadeDuration = 0.18, timeScale = 1.0) {
+    if (!this.mixer) return;
+    const nextAction = this.actions[name];
+    if (!nextAction) return;
+
+    if (this.currentActionName === name) {
+      nextAction.setEffectiveTimeScale(timeScale);
+      return;
+    }
+
+    const prevAction = this.currentActionName ? this.actions[this.currentActionName] : null;
+    nextAction.reset();
+    nextAction.setEffectiveTimeScale(timeScale);
+    nextAction.setEffectiveWeight(1);
+
+    if (prevAction && prevAction !== nextAction) {
+      prevAction.fadeOut(fadeDuration);
+      nextAction.fadeIn(fadeDuration);
+    }
+
+    nextAction.play();
+    this.currentActionName = name;
+  }
+
+  _detectEquipmentBones(model) {
+    this.bones = {};
+    model.traverse((obj) => {
+      const lower = (obj.name || '').toLowerCase();
+      if (!this.bones.right && (lower === 'handslot.r' || lower === 'handslotr' || lower === 'handslot_r')) {
+        this.bones.right = obj;
+      }
+      if (!this.bones.left && (lower === 'handslot.l' || lower === 'handslotl' || lower === 'handslot_l')) {
+        this.bones.left = obj;
+      }
+      if (!this.bones.back && (lower === 'chest' || lower === 'spine2' || lower === 'spine_02' || lower === 'torso')) {
+        this.bones.back = obj;
+      }
+    });
+    if (!this.bones.right || !this.bones.left || !this.bones.back) {
+      model.traverse((obj) => {
+        const lower = (obj.name || '').toLowerCase();
+        if (!this.bones.right && ((lower.includes('hand') && lower.endsWith('.r')) || lower.includes('hand_r') || lower.includes('righthand'))) {
+          this.bones.right = obj;
+        }
+        if (!this.bones.left && ((lower.includes('hand') && lower.endsWith('.l')) || lower.includes('hand_l') || lower.includes('lefthand'))) {
+          this.bones.left = obj;
+        }
+        if (!this.bones.back && lower.includes('spine')) {
+          this.bones.back = obj;
+        }
+      });
+    }
+    console.log('[Player] Slots de equipamento:', {
+      right: this.bones.right?.name || 'fallback',
+      left: this.bones.left?.name || 'fallback',
+      back: this.bones.back?.name || 'fallback',
+    });
+  }
+
+  unequipSlot(slot) {
+    const prev = this._equippedMeshes[slot];
+    if (prev && prev.parent) {
+      prev.parent.remove(prev);
+    }
+    this._equippedMeshes[slot] = null;
+    this.equipped[slot] = null;
+    delete this._pendingEquip[slot];
+  }
+
+  equipItem(slot, itemDef, templateScene) {
+    if (!slot || !itemDef || !templateScene) return;
+    if (!this.model) {
+      this._pendingEquip[slot] = { itemDef, templateScene };
+      this.equipped[slot] = itemDef.id;
+      return;
+    }
+    this.unequipSlot(slot);
+
+    const holder = new THREE.Group();
+    const clone = templateScene.clone(true);
+    clone.traverse((child) => {
+      if (child.isMesh) {
+        child.castShadow = true;
+        child.receiveShadow = true;
+      }
+    });
+    holder.add(clone);
+
+    const bone = this.bones[slot];
+    const isBoneAttach = Boolean(bone);
+    const baseScale = itemDef.equipScale ?? 1.0;
+
+    if (isBoneAttach) {
+      holder.scale.setScalar(baseScale);
+      if (slot === 'back') {
+        holder.position.set(...(itemDef.equipPos ?? [0, 0.14, -0.34]));
+        holder.rotation.set(...(itemDef.equipRot ?? [0, Math.PI, 0.35]));
+      } else {
+        holder.position.set(...(itemDef.equipPos ?? [0, 0, 0]));
+        holder.rotation.set(...(itemDef.equipRot ?? [0, 0, 0]));
+      }
+      bone.add(holder);
+    } else {
+      const modelScale = this.model.scale?.x || 0.78;
+      holder.scale.setScalar(baseScale * modelScale);
+      if (slot === 'right') {
+        holder.position.set(0.36, 0.86, 0.2);
+        holder.rotation.set(...(itemDef.equipRot ?? [Math.PI * 0.1, 0, 0]));
+      } else if (slot === 'left') {
+        holder.position.set(-0.36, 0.86, 0.2);
+        holder.rotation.set(...(itemDef.equipRot ?? [0, 0, 0]));
+      } else {
+        holder.position.set(0, 1.02, -0.24);
+        holder.rotation.set(...(itemDef.equipRot ?? [0, Math.PI, 0.35]));
+      }
+      this.bodyPivot.add(holder);
+    }
+
+    this._equippedMeshes[slot] = holder;
+    this.equipped[slot] = itemDef.id;
   }
 
   _buildCharacter() {
@@ -74,39 +314,39 @@ export class Player {
     this.leftLeg.position.set(-0.125, 0.56, 0);
     this.rightLeg = this._buildLeg(pantsMat, bootMat, leatherMat, cast);
     this.rightLeg.position.set(0.125, 0.56, 0);
-    this.bodyPivot.add(this.leftLeg, this.rightLeg);
+    this.fallbackGroup.add(this.leftLeg, this.rightLeg);
 
     // Tronco mais suave com saia da túnica e cinto
     const torso = cast(new THREE.Mesh(new THREE.CylinderGeometry(0.21, 0.25, 0.52, 12), tunicMat));
     torso.scale.set(1.06, 1.0, 0.82);
     torso.position.set(0, 0.86, 0);
-    this.bodyPivot.add(torso);
+    this.fallbackGroup.add(torso);
 
     const skirt = cast(new THREE.Mesh(new THREE.CylinderGeometry(0.23, 0.31, 0.26, 12), tunicDarkMat));
     skirt.scale.set(1.05, 1.0, 0.84);
     skirt.position.set(0, 0.57, 0);
-    this.bodyPivot.add(skirt);
+    this.fallbackGroup.add(skirt);
 
     const collar = cast(new THREE.Mesh(new THREE.TorusGeometry(0.175, 0.042, 8, 16), tunicDarkMat));
     collar.rotation.x = Math.PI / 2;
     collar.position.set(0, 1.11, 0);
-    this.bodyPivot.add(collar);
+    this.fallbackGroup.add(collar);
 
     const belt = cast(new THREE.Mesh(new THREE.CylinderGeometry(0.245, 0.255, 0.075, 12), leatherMat));
     belt.scale.set(1.06, 1.0, 0.84);
     belt.position.set(0, 0.71, 0);
-    this.bodyPivot.add(belt);
+    this.fallbackGroup.add(belt);
 
     const buckle = cast(new THREE.Mesh(new THREE.BoxGeometry(0.095, 0.078, 0.045), goldMat));
     buckle.position.set(0, 0.71, 0.215);
-    this.bodyPivot.add(buckle);
+    this.fallbackGroup.add(buckle);
 
     // Alça transversal da mochila
     const strap = cast(new THREE.Mesh(new THREE.TorusGeometry(0.225, 0.025, 6, 18), leatherMat));
     strap.rotation.set(0.18, 0.2, 0.62);
     strap.scale.set(1.0, 1.18, 0.92);
     strap.position.set(0, 0.92, 0.0);
-    this.bodyPivot.add(strap);
+    this.fallbackGroup.add(strap);
 
     // Mochila arredondada nas costas (-Z) com colchonete enrolado em cima
     const packGroup = new THREE.Group();
@@ -125,7 +365,7 @@ export class Player {
     clasp.position.set(0, 0.04, -0.1);
     packGroup.add(clasp);
 
-    this.bodyPivot.add(packGroup);
+    this.fallbackGroup.add(packGroup);
     this.packGroup = packGroup;
 
     // Ombros arredondados + braços articulados fora do tronco
@@ -133,7 +373,7 @@ export class Player {
     this.leftArm.position.set(-0.275, 1.07, 0);
     this.rightArm = this._buildArm(tunicMat, skinMat, leatherMat, cast, 1);
     this.rightArm.position.set(0.275, 1.07, 0);
-    this.bodyPivot.add(this.leftArm, this.rightArm);
+    this.fallbackGroup.add(this.leftArm, this.rightArm);
 
     // Cabeça e chapéu pontudo estilizado
     this.headGroup = new THREE.Group();
@@ -176,7 +416,7 @@ export class Player {
     hatCone.rotation.x = -0.34;
     this.headGroup.add(hatCone);
 
-    this.bodyPivot.add(this.headGroup);
+    this.fallbackGroup.add(this.headGroup);
   }
 
   _buildArm(tunicMat, skinMat, cuffMat, cast, side) {
@@ -272,7 +512,8 @@ export class Player {
       moveZ /= moveLen;
     }
 
-    const maxSpeed = input.isRunning() ? cfg.runSpeed : cfg.walkSpeed;
+    const isRunning = input.isRunning();
+    const maxSpeed = isRunning ? cfg.runSpeed : cfg.walkSpeed;
     const targetVx = moveX * maxSpeed;
     const targetVz = moveZ * maxSpeed;
     const accel = this.grounded ? 14 : 6.5;
@@ -331,16 +572,24 @@ export class Player {
     this.position.x = clamp(this.position.x, -halfLimit, halfLimit);
     this.position.z = clamp(this.position.z, -halfLimit, halfLimit);
 
-    // Colisão com troncos e laterais altas das pedras
-    props.resolveCollisions(this.position, cfg.radius, cfg.stepHeight);
+    const wallStepHeight = wasGrounded ? cfg.stepHeight : 0.08;
+    const supportStepHeight = wasGrounded
+      ? cfg.stepHeight
+      : this.velocity.y <= 0
+        ? Math.min(cfg.stepHeight, Math.max(0.08, -this.velocity.y * dt + 0.04))
+        : 0.08;
 
+    // Colisão com troncos e laterais altas das pedras
+    props.resolveCollisions(this.position, cfg.radius, wallStepHeight);
+
+    const prevY = this.position.y;
     const terrainY = this.terrain.getHeight(this.position.x, this.position.z);
     const terrainNormal = this.terrain.getNormal(this.position.x, this.position.z);
     const support = props.getSupportAt(
       this.position.x,
       this.position.z,
       this.position.y,
-      cfg.stepHeight,
+      supportStepHeight,
       terrainY,
       terrainNormal
     );
@@ -353,6 +602,9 @@ export class Player {
       this.position.y = support.y;
       this.velocity.y = Math.max(0, this.velocity.y);
       this.grounded = true;
+      if (wasGrounded && support.onRock && support.y - prevY > 0.04) {
+        this._stepVisualOffset = clamp(this._stepVisualOffset - (support.y - prevY), -cfg.stepHeight, 0);
+      }
     } else if (wasGrounded && this.velocity.y <= 0 && groundDiff > -0.58) {
       // Cola suavemente no declive ao descer morros
       this.position.y = support.y;
@@ -373,18 +625,52 @@ export class Player {
     this.group.position.copy(this.position);
     this.group.rotation.y = this.facingYaw;
 
-    this._animate(dt, horizSpeed);
+    this._animate(dt, horizSpeed, isRunning);
+    if (this.grounded) {
+      this._stepVisualOffset *= Math.exp(-18 * dt);
+      if (Math.abs(this._stepVisualOffset) < 0.002) this._stepVisualOffset = 0;
+    } else {
+      this._stepVisualOffset *= Math.exp(-24 * dt);
+    }
+    this.bodyPivot.position.y = (this.mixer ? 0 : this.bodyPivot.position.y) + this._stepVisualOffset;
 
-    // Balanço da mochila e da cabeça/chapéu na corrida
-    const sway = this.grounded ? clamp((horizSpeed - 1) / cfg.runSpeed, 0, 1) : 0;
-    this.packGroup.position.y = 0.9 + Math.abs(Math.sin(this.walkCycle)) * 0.045 * sway;
-    this.packGroup.rotation.z = Math.sin(this.walkCycle) * 0.12 * sway;
-    this.headGroup.rotation.z = Math.sin(this.walkCycle - 0.6) * 0.07 * sway;
+    if (!this.mixer) {
+      // Balanço da mochila e da cabeça/chapéu na corrida
+      const sway = this.grounded ? clamp((horizSpeed - 1) / cfg.runSpeed, 0, 1) : 0;
+      this.packGroup.position.y = 0.9 + Math.abs(Math.sin(this.walkCycle)) * 0.045 * sway;
+      this.packGroup.rotation.z = Math.sin(this.walkCycle) * 0.12 * sway;
+      this.headGroup.rotation.z = Math.sin(this.walkCycle - 0.6) * 0.07 * sway;
+    }
     this._updateContactShadow();
   }
 
-  _animate(dt, horizSpeed) {
-    const speedRatio = clamp(horizSpeed / this.settings.player.walkSpeed, 0, 1.8);
+  _animate(dt, horizSpeed, isRunning) {
+    const cfg = this.settings.player;
+
+    if (this.mixer) {
+      this.mixer.update(dt);
+
+      if (!this.grounded) {
+        if (this.velocity.y > 0.5 && this.actions.jump) {
+          this._playAction('jump', 0.12, 1.0);
+        } else if (this.actions.fall) {
+          this._playAction('fall', 0.18, 1.0);
+        }
+      } else if (horizSpeed > 0.35) {
+        if ((isRunning || horizSpeed > cfg.walkSpeed * 1.15) && this.actions.run) {
+          const ts = clamp(horizSpeed / cfg.runSpeed, 0.75, 1.45);
+          this._playAction('run', 0.16, ts);
+        } else if (this.actions.walk) {
+          const ts = clamp(horizSpeed / cfg.walkSpeed, 0.65, 1.4);
+          this._playAction('walk', 0.16, ts);
+        }
+      } else if (this.actions.idle) {
+        this._playAction('idle', 0.22, 1.0);
+      }
+      return;
+    }
+
+    const speedRatio = clamp(horizSpeed / cfg.walkSpeed, 0, 1.8);
 
     if (this.grounded && horizSpeed > 0.3) {
       this.walkCycle += dt * (7.2 + speedRatio * 3.8);

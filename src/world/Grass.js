@@ -2,9 +2,10 @@ import * as THREE from 'three';
 import { createSeededRandom, fbm, smoothstep } from '../core/noise.js';
 
 export class Grass {
-  constructor(scene, terrain, settings) {
+  constructor(scene, terrain, settings, props = null) {
     this.terrain = terrain;
     this.settings = settings;
+    this.props = props;
     this.mesh = this._buildGrass();
     scene.add(this.mesh);
   }
@@ -93,6 +94,8 @@ export class Grass {
 
       const y = this.terrain.getHeight(x, z);
       if (y > snowLimit) continue;
+
+      if (this.props?.isInsideCabinClearZone(x, z, 0.15)) continue;
 
       this.terrain.getNormal(x, z, normal);
       if (normal.y < 0.77) continue;
