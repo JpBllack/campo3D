@@ -67,6 +67,7 @@ export class Player {
     this._loadModelAndAnimations();
 
     this._buildContactShadow(scene);
+    this._initCombat(scene);
 
     this.group.position.copy(this.position);
     scene.add(this.group);
@@ -111,6 +112,7 @@ export class Player {
       this.bodyPivot.add(model);
       this.fallbackGroup.visible = false;
       this._detectEquipmentBones(model);
+      this._attachSwordToRig();
       for (const slot of ['right', 'left', 'back']) {
         if (this._pendingEquip[slot]) {
           const { itemDef, templateScene } = this._pendingEquip[slot];
@@ -622,6 +624,8 @@ export class Player {
       this.facingYaw += diff * (1 - Math.exp(-12 * dt));
     }
 
+    this._checkAttackInput(dt, input, cameraYaw);
+
     this.group.position.copy(this.position);
     this.group.rotation.y = this.facingYaw;
 
@@ -641,6 +645,7 @@ export class Player {
       this.packGroup.rotation.z = Math.sin(this.walkCycle) * 0.12 * sway;
       this.headGroup.rotation.z = Math.sin(this.walkCycle - 0.6) * 0.07 * sway;
     }
+    this._updateCombatVisuals(dt);
     this._updateContactShadow();
   }
 
@@ -702,6 +707,283 @@ export class Player {
       this.bodyPivot.rotation.x = THREE.MathUtils.lerp(this.bodyPivot.rotation.x, 0, dt * 10);
       this.headGroup.rotation.x = THREE.MathUtils.lerp(this.headGroup.rotation.x, 0, dt * 10);
     }
+  }
+
+  _initCombat(scene) {
+    this._attackCooldown = 0;
+    this._attackTimer = 0;
+    this._attackDuration = 0.28;
+    this._attackSwingDir = 1;
+    this._attackStartPending = false;
+    this._attackHitDone = false;
+    this._attackHitPending = false;
+    this._lastHitboxRange = -1;
+    this._lastHitboxArc = -1;
+
+    this.swordGroup = this._buildSword();
+    this._attachSwordToRig();
+
+    this.combatVfxGroup = new THREE.Group();
+    this.combatVfxGroup.name = 'player-combat-vfx';
+    scene.add(this.combatVfxGroup);
+
+    this._slashPivot = new THREE.Group();
+    this._slashPivot.position.y = 1.05;
+    this.combatVfxGroup.add(this._slashPivot);
+
+    this._slashMat = new THREE.MeshBasicMaterial({
+      color: 0xe0f2fe,
+      transparent: true,
+      opacity: 0,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    this._slashMesh = new THREE.Mesh(new THREE.BufferGeometry(), this._slashMat);
+    this._slashMesh.visible = false;
+    this._slashPivot.add(this._slashMesh);
+
+    this._hitboxMat = new THREE.MeshBasicMaterial({
+      color: 0xf87171,
+      transparent: true,
+      opacity: 0.22,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    this._hitboxLineMat = new THREE.LineBasicMaterial({
+      color: 0xfef08a,
+      transparent: true,
+      opacity: 0.78,
+    });
+    this._hitboxMesh = new THREE.Mesh(new THREE.BufferGeometry(), this._hitboxMat);
+    this._hitboxMesh.position.y = 0.08;
+    this._hitboxMesh.visible = false;
+    this._hitboxLine = new THREE.LineLoop(new THREE.BufferGeometry(), this._hitboxLineMat);
+    this._hitboxLine.position.y = 0.09;
+    this._hitboxLine.visible = false;
+    this.combatVfxGroup.add(this._hitboxMesh, this._hitboxLine);
+
+    this._rebuildCombatMeshes();
+  }
+
+  _buildSword() {
+    const sword = new THREE.Group();
+    sword.name = 'player-sword';
+
+    const steelMat = new THREE.MeshStandardMaterial({ color: 0xcfd8e3, roughness: 0.28, metalness: 0.85 });
+    const edgeMat = new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.18, metalness: 0.92 });
+    const goldMat = new THREE.MeshStandardMaterial({ color: 0xeab308, roughness: 0.32, metalness: 0.78 });
+    const gripMat = new THREE.MeshStandardMaterial({ color: 0x5b361a, roughness: 0.88 });
+
+    const pommel = new THREE.Mesh(new THREE.DodecahedronGeometry(0.055, 0), goldMat);
+    pommel.position.y = -0.17;
+    sword.add(pommel);
+
+    const grip = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.036, 0.26, 8), gripMat);
+    grip.position.y = -0.02;
+    sword.add(grip);
+
+    const guard = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.055, 0.075), goldMat);
+    guard.position.y = 0.125;
+    sword.add(guard);
+
+    const blade = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.88, 0.026), steelMat);
+    blade.position.y = 0.59;
+    sword.add(blade);
+
+    const fuller = new THREE.Mesh(new THREE.BoxGeometry(0.042, 0.72, 0.034), edgeMat);
+    fuller.position.y = 0.56;
+    sword.add(fuller);
+
+    const tip = new THREE.Mesh(new THREE.ConeGeometry(0.078, 0.22, 4), edgeMat);
+    tip.position.y = 1.14;
+    tip.rotation.y = Math.PI * 0.25;
+    tip.scale.set(1.0, 1.0, 0.26);
+    sword.add(tip);
+
+    sword.traverse((obj) => {
+      if (obj.isMesh) {
+        obj.castShadow = true;
+        obj.receiveShadow = false;
+      }
+    });
+
+    return sword;
+  }
+
+  _attachSwordToRig() {
+    if (!this.swordGroup) return;
+    if (this.swordGroup.parent) {
+      this.swordGroup.parent.remove(this.swordGroup);
+    }
+
+    if (this.model && this.bones.right) {
+      const invScale = 1 / (this.model.scale?.x || 1);
+      this.swordGroup.scale.setScalar(invScale);
+      this.swordGroup.position.set(0, 0, 0);
+      this.swordGroup.rotation.set(0.22, 0, 0);
+      this.bones.right.add(this.swordGroup);
+    } else if (this.model) {
+      this.swordGroup.scale.setScalar(1.0);
+      this.swordGroup.position.set(0.36, 0.92, 0.22);
+      this.swordGroup.rotation.set(0.35, 0, -0.08);
+      this.bodyPivot.add(this.swordGroup);
+    } else if (this.rightArm) {
+      this.swordGroup.scale.setScalar(1.0);
+      this.swordGroup.position.set(0.038, -0.47, 0.05);
+      this.swordGroup.rotation.set(Math.PI * 0.36, 0, 0);
+      this.rightArm.add(this.swordGroup);
+    }
+  }
+
+  _rebuildCombatMeshes() {
+    const cfg = this.settings.combat || { range: 2.8, arcDeg: 115 };
+    const range = Math.max(0.8, cfg.range ?? 2.8);
+    const arcDeg = clamp(cfg.arcDeg ?? 115, 20, 300);
+
+    if (Math.abs(range - this._lastHitboxRange) < 0.01 && Math.abs(arcDeg - this._lastHitboxArc) < 0.1) {
+      return;
+    }
+    this._lastHitboxRange = range;
+    this._lastHitboxArc = arcDeg;
+
+    const arcRad = (arcDeg * Math.PI) / 180;
+    const startAngle = Math.PI * 0.5 - arcRad * 0.5;
+
+    const slashGeo = new THREE.RingGeometry(range * 0.36, range, 24, 1, startAngle, arcRad);
+    slashGeo.rotateX(Math.PI * 0.5);
+    this._slashMesh.geometry.dispose();
+    this._slashMesh.geometry = slashGeo;
+
+    const hitGeo = new THREE.RingGeometry(0.15, range, 26, 1, startAngle, arcRad);
+    hitGeo.rotateX(Math.PI * 0.5);
+    this._hitboxMesh.geometry.dispose();
+    this._hitboxMesh.geometry = hitGeo;
+
+    const pts = [new THREE.Vector3(0, 0, 0)];
+    const segs = 24;
+    for (let i = 0; i <= segs; i++) {
+      const a = startAngle + (i / segs) * arcRad;
+      pts.push(new THREE.Vector3(Math.cos(a) * range, 0, Math.sin(a) * range));
+    }
+    this._hitboxLine.geometry.dispose();
+    this._hitboxLine.geometry = new THREE.BufferGeometry().setFromPoints(pts);
+  }
+
+  _checkAttackInput(dt, input, cameraYaw) {
+    const cfg = this.settings.combat;
+    this._attackCooldown = Math.max(0, this._attackCooldown - dt);
+
+    const wantsAttack = input.consumeAttack ? input.consumeAttack() : false;
+    if (!cfg || !cfg.enabled) {
+      if (this.swordGroup) this.swordGroup.visible = false;
+      return;
+    }
+    if (this.swordGroup) this.swordGroup.visible = true;
+
+    if (wantsAttack && this._attackCooldown <= 0) {
+      this._attackDuration = Math.max(0.12, cfg.swingDuration ?? 0.28);
+      this._attackTimer = this._attackDuration;
+      this._attackCooldown = Math.max(this._attackDuration * 0.7, cfg.cooldown ?? 0.42);
+      this._attackSwingDir = -this._attackSwingDir;
+      this._attackStartPending = true;
+      this._attackHitDone = false;
+      this._attackHitPending = false;
+      this.facingYaw = cameraYaw + Math.PI;
+    }
+
+    if (this._attackTimer > 0) {
+      this._attackTimer = Math.max(0, this._attackTimer - dt);
+      const p = 1 - this._attackTimer / this._attackDuration;
+      const hitFrac = clamp((cfg.hitTime ?? 0.11) / this._attackDuration, 0.2, 0.65);
+      if (!this._attackHitDone && p >= hitFrac) {
+        this._attackHitDone = true;
+        this._attackHitPending = true;
+      }
+    }
+  }
+
+  _updateCombatVisuals() {
+    const cfg = this.settings.combat;
+    this._rebuildCombatMeshes();
+
+    this.combatVfxGroup.position.copy(this.position);
+    this.combatVfxGroup.rotation.y = this.facingYaw;
+
+    const showHitbox = Boolean(cfg?.enabled && cfg?.showHitbox);
+    this._hitboxMesh.visible = showHitbox;
+    this._hitboxLine.visible = showHitbox;
+
+    const isBoneRig = Boolean(this.model && this.bones.right);
+    const idlePitch = isBoneRig ? 0.22 : this.model ? 0.35 : Math.PI * 0.36;
+
+    if (this._attackTimer > 0 && cfg?.enabled) {
+      const p = 1 - this._attackTimer / this._attackDuration;
+      const dir = this._attackSwingDir;
+      let twist = 0;
+      let lunge = 0;
+      let swordPitch = idlePitch;
+      let swordRoll = 0;
+
+      if (p < 0.26) {
+        const t = p / 0.26;
+        twist = -0.45 * dir * t;
+        swordPitch = idlePitch - 0.55 * t;
+        swordRoll = -0.35 * dir * t;
+        this._slashMesh.visible = false;
+      } else if (p < 0.68) {
+        const t = (p - 0.26) / 0.42;
+        const ease = 1 - Math.pow(1 - t, 3);
+        twist = THREE.MathUtils.lerp(-0.45 * dir, 0.85 * dir, ease);
+        lunge = Math.sin(t * Math.PI) * 0.18;
+        swordPitch = idlePitch + 1.05 * Math.sin(t * Math.PI * 0.85);
+        swordRoll = THREE.MathUtils.lerp(-0.85 * dir, 0.9 * dir, ease);
+
+        this._slashMesh.visible = true;
+        this._slashPivot.rotation.y = THREE.MathUtils.lerp(-0.45 * dir, 0.48 * dir, ease);
+        this._slashMat.opacity = (1 - t) * 0.78;
+        this._slashMesh.scale.setScalar(0.92 + ease * 0.12);
+      } else {
+        const t = (p - 0.68) / 0.32;
+        twist = THREE.MathUtils.lerp(0.85 * dir, 0, t);
+        swordPitch = THREE.MathUtils.lerp(idlePitch + 0.5, idlePitch, t);
+        swordRoll = THREE.MathUtils.lerp(0.9 * dir, 0, t);
+        this._slashMesh.visible = false;
+      }
+
+      this.bodyPivot.rotation.y = twist;
+      this.bodyPivot.position.z = lunge;
+      if (this.swordGroup) {
+        this.swordGroup.rotation.set(swordPitch, 0, swordRoll);
+      }
+    } else {
+      this.bodyPivot.rotation.y = 0;
+      this.bodyPivot.position.z = 0;
+      this._slashMesh.visible = false;
+      if (this.swordGroup) {
+        this.swordGroup.rotation.set(idlePitch, 0, 0);
+      }
+    }
+  }
+
+  consumeAttackStart() {
+    const fired = this._attackStartPending;
+    this._attackStartPending = false;
+    return fired;
+  }
+
+  consumeAttackHit() {
+    if (!this._attackHitPending) return null;
+    this._attackHitPending = false;
+    const cfg = this.settings.combat || { damage: 25, range: 2.8, arcDeg: 115 };
+    return {
+      origin: this.position,
+      forwardX: Math.sin(this.facingYaw),
+      forwardZ: Math.cos(this.facingYaw),
+      range: cfg.range ?? 2.8,
+      arcDeg: cfg.arcDeg ?? 115,
+      damage: cfg.damage ?? 25,
+    };
   }
 
   _updateContactShadow() {

@@ -42,7 +42,9 @@ export class Pollen {
     geometry.setAttribute('position', new THREE.BufferAttribute(this.offsets.slice(), 3));
 
     this._baseColor = new THREE.Color(0xffea9a);
+    this._nightColor = new THREE.Color(0xbef264);
     this._stormColor = new THREE.Color(0xa9cdf0);
+    this._tmpColor = new THREE.Color();
 
     const material = new THREE.PointsMaterial({
       map: createSoftCircleTexture(),
@@ -61,8 +63,9 @@ export class Pollen {
     this.flowOffset = new THREE.Vector3(0, 0, 0);
   }
 
-  update(time, focusPos, dt = 0.016, stormIntensity = 0) {
+  update(time, focusPos, dt = 0.016, stormIntensity = 0, nightFactor = 0) {
     const s = Math.max(0, Math.min(1, stormIntensity));
+    const n = Math.max(0, Math.min(1, nightFactor));
 
     // Deslocamento acumulado baseado na velocidade atual (evita saltos bruscos)
     const driftSpeedX = THREE.MathUtils.lerp(0.30, 9.5, s);
@@ -73,11 +76,15 @@ export class Pollen {
     this.flowOffset.y += driftSpeedY * dt;
     this.flowOffset.z += driftSpeedZ * dt;
 
-    // Ajusta tamanho e cor do material de acordo com stormIntensity
-    const targetSize = THREE.MathUtils.lerp(0.15, 0.32, s);
-    this.points.material.size = targetSize;
-    this.points.material.color.lerpColors(this._baseColor, this._stormColor, s);
-    this.points.material.opacity = THREE.MathUtils.lerp(0.92, 0.98, s);
+    // À noite vira vaga-lumes verde-amarelados pulsando suavemente
+    const fireflyPulse = 0.65 + 0.35 * Math.sin(time * 3.1);
+    const baseSize = THREE.MathUtils.lerp(0.15, 0.24, n);
+    this.points.material.size = THREE.MathUtils.lerp(baseSize, 0.32, s);
+    this._tmpColor.copy(this._baseColor).lerp(this._nightColor, n);
+    this.points.material.color.lerpColors(this._tmpColor, this._stormColor, s);
+    const baseOpacity = THREE.MathUtils.lerp(0.92, 0.55 + fireflyPulse * 0.45, n);
+    this.points.material.opacity = THREE.MathUtils.lerp(baseOpacity, 0.98, s);
+    this.points.material.blending = n > 0.35 && s < 0.4 ? THREE.AdditiveBlending : THREE.NormalBlending;
 
     const pos = this.points.geometry.attributes.position;
     const { x: sx, y: sy, z: sz } = this.spread;

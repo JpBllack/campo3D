@@ -52,7 +52,7 @@ export class Game {
     this.pollen = new Pollen(this.scene, this.settings);
     this.player = new Player(this.scene, this.terrain, this.settings);
     this.ocean = new Ocean(this.scene);
-    this.landmark = new Landmark(this.scene, this.terrain);
+    this.landmark = new Landmark(this.scene, this.terrain, this.props, this.settings);
     this.dust = new Dust(this.scene);
     this.audio = new GameAudio();
     this._lastStep = 0;
@@ -70,6 +70,9 @@ export class Game {
     this._setupFpsCounter();
     this._setupWindEffects();
     this._setupModMenu();
+    this._setupNightLantern();
+    this._setupCompassHud();
+    this._cameraHintEl = this._findCameraHintElement();
     this.worldObjectives = new WorldObjectives(this.scene, this.terrain, this.props, this.settings);
 
     this.start();
@@ -224,19 +227,26 @@ export class Game {
       position: 'fixed',
       top: '50px',
       left: '14px',
-      width: '240px',
-      padding: '14px 16px',
+      width: '274px',
+      maxHeight: '84vh',
+      overflowY: 'auto',
+      padding: '12px 14px',
       borderRadius: '10px',
-      background: 'rgba(12, 18, 14, 0.94)',
+      background: 'rgba(12, 18, 14, 0.95)',
       color: '#e2f5e8',
       fontFamily: 'monospace',
-      fontSize: '13px',
+      fontSize: '12px',
       userSelect: 'none',
       zIndex: '50',
       border: '1px solid #4a90e2',
       boxShadow: '0 8px 24px rgba(0,0,0,0.6)',
       backdropFilter: 'blur(6px)',
     });
+    const stopAll = (e) => e.stopPropagation();
+    this._modMenuEl.addEventListener('pointerdown', stopAll);
+    this._modMenuEl.addEventListener('mousedown', stopAll);
+    this._modMenuEl.addEventListener('click', stopAll);
+    this._modMenuEl.addEventListener('wheel', stopAll);
 
     this._modMenuEl.innerHTML = `
       <div style="font-weight: bold; color: #ff9d00; margin-bottom: 12px; border-bottom: 1px solid #334; padding-bottom: 6px; display: flex; justify-content: space-between;">
@@ -273,6 +283,7 @@ export class Game {
     `;
 
     document.body.appendChild(this._modMenuEl);
+    this._appendModMenuSections();
 
     // Eventos dos controles do MODMENU
     setTimeout(() => {
@@ -301,27 +312,337 @@ export class Game {
         });
       }
 
+      this._timePresetBtns = { day: btnDay, sunset: btnSunset, night: btnNight };
+      const highlightTimeBtn = (active) => {
+        Object.entries(this._timePresetBtns).forEach(([key, btn]) => {
+          if (!btn) return;
+          btn.style.boxShadow = key === active ? '0 0 0 2px #f8fafc' : 'none';
+          btn.style.fontWeight = key === active ? 'bold' : 'normal';
+        });
+      };
+
       if (btnDay) {
         btnDay.addEventListener('click', (e) => {
           e.stopPropagation();
-          this.sky.time = Math.PI * 0.5; // Meio-dia (sol no topo)
+          this._targetSkyTime = Math.PI * 0.5; // Meio-dia (sol no topo)
+          highlightTimeBtn('day');
         });
       }
 
       if (btnSunset) {
         btnSunset.addEventListener('click', (e) => {
           e.stopPropagation();
-          this.sky.time = Math.PI * 0.95; // Pôr do sol
+          this._targetSkyTime = Math.PI * 0.95; // Pôr do sol
+          highlightTimeBtn('sunset');
         });
       }
 
       if (btnNight) {
         btnNight.addEventListener('click', (e) => {
           e.stopPropagation();
-          this.sky.time = Math.PI * 1.5; // Meia-noite (nadir)
+          this._targetSkyTime = Math.PI * 1.5; // Meia-noite (nadir)
+          highlightTimeBtn('night');
         });
       }
     }, 100);
+  }
+
+  _appendModMenuSections() {
+    const baseWalk = this.settings.player.walkSpeed;
+    const baseRun = this.settings.player.runSpeed;
+    const baseJump = this.settings.player.jumpSpeed;
+    const combat = this.settings.combat;
+
+    const makeSection = (title, accent) => {
+      const sec = document.createElement('div');
+      Object.assign(sec.style, {
+        marginTop: '12px',
+        paddingTop: '10px',
+        borderTop: '1px solid #2b3840',
+      });
+      const hdr = document.createElement('div');
+      hdr.textContent = title;
+      Object.assign(hdr.style, {
+        fontWeight: 'bold',
+        color: accent,
+        marginBottom: '8px',
+        fontSize: '12px',
+      });
+      sec.appendChild(hdr);
+      this._modMenuEl.appendChild(sec);
+      return sec;
+    };
+
+    const makeBtn = (label, bg, border, color, onClick) => {
+      const b = document.createElement('button');
+      b.textContent = label;
+      Object.assign(b.style, {
+        flex: '1',
+        padding: '5px 6px',
+        borderRadius: '6px',
+        border: '1px solid ' + border,
+        background: bg,
+        color,
+        cursor: 'pointer',
+        fontFamily: 'monospace',
+        fontSize: '11px',
+        fontWeight: 'bold',
+      });
+      b.addEventListener('click', (e) => {
+        e.stopPropagation();
+        onClick(b);
+      });
+      return b;
+    };
+
+    const makeRow = (gap = '6px', marginBottom = '6px') => {
+      const r = document.createElement('div');
+      Object.assign(r.style, { display: 'flex', gap, marginBottom });
+      return r;
+    };
+
+    const makeToggle = (parent, label, initial, onToggle) => {
+      let state = Boolean(initial);
+      const b = document.createElement('button');
+      const sync = () => {
+        b.textContent = label + ': ' + (state ? 'ON' : 'OFF');
+        b.style.background = state ? '#1b3a24' : '#3a1b1b';
+        b.style.borderColor = state ? '#7dff9b' : '#ff7b7b';
+        b.style.color = state ? '#7dff9b' : '#ff7b7b';
+      };
+      Object.assign(b.style, {
+        width: '100%',
+        padding: '5px 8px',
+        marginBottom: '6px',
+        borderRadius: '6px',
+        border: '1px solid #7dff9b',
+        cursor: 'pointer',
+        fontFamily: 'monospace',
+        fontSize: '11px',
+        fontWeight: 'bold',
+      });
+      sync();
+      b.addEventListener('click', (e) => {
+        e.stopPropagation();
+        state = !state;
+        sync();
+        onToggle(state);
+      });
+      parent.appendChild(b);
+      return b;
+    };
+
+    const makeSlider = (parent, label, min, max, step, val, unit, onInput) => {
+      const wrap = document.createElement('div');
+      wrap.style.marginBottom = '7px';
+      const top = document.createElement('div');
+      Object.assign(top.style, { display: 'flex', justifyContent: 'space-between', color: '#bbb', fontSize: '11px', marginBottom: '2px' });
+      const nameEl = document.createElement('span');
+      nameEl.textContent = label;
+      const valEl = document.createElement('span');
+      valEl.style.color = '#7dff9b';
+      valEl.textContent = val + unit;
+      top.append(nameEl, valEl);
+
+      const input = document.createElement('input');
+      input.type = 'range';
+      input.min = String(min);
+      input.max = String(max);
+      input.step = String(step);
+      input.value = String(val);
+      Object.assign(input.style, { width: '100%', cursor: 'pointer', accentColor: '#7dff9b' });
+      input.addEventListener('input', (e) => {
+        const num = parseFloat(e.target.value);
+        valEl.textContent = (step < 1 ? num.toFixed(step < 0.1 ? 2 : 1) : Math.round(num)) + unit;
+        onInput(num);
+      });
+      wrap.append(top, input);
+      parent.appendChild(wrap);
+      return input;
+    };
+
+    const teleportTo = (x, z, faceTarget = null) => {
+      const y = this.terrain.getHeight(x, z) + 0.08;
+      this.player.position.set(x, y, z);
+      this.player.velocity.set(0, 0, 0);
+      this.player.group.position.copy(this.player.position);
+      if (faceTarget) {
+        const yaw = Math.atan2(faceTarget.x - x, faceTarget.z - z);
+        this.player.facingYaw = yaw;
+        this.playerCamera.yaw = yaw - Math.PI;
+      }
+      if (this.isPaused) this.setPaused(false, { lockPointer: false });
+    };
+
+    // Secao: Combate e Treino
+    const combatSec = makeSection('Combate & Treino (Clique Esq / F)', '#f87171');
+    makeToggle(combatSec, 'Espada', combat.enabled, (v) => {
+      combat.enabled = v;
+    });
+    makeToggle(combatSec, 'Mostrar Hitbox', combat.showHitbox, (v) => {
+      combat.showHitbox = v;
+    });
+    makeToggle(combatSec, 'Auto-Reset Boneco', combat.dummyAutoReset, (v) => {
+      combat.dummyAutoReset = v;
+    });
+    makeSlider(combatSec, 'Dano', 5, 100, 5, combat.damage, '', (v) => {
+      combat.damage = v;
+    });
+    makeSlider(combatSec, 'Alcance', 1.5, 6.0, 0.1, combat.range, 'm', (v) => {
+      combat.range = v;
+    });
+    makeSlider(combatSec, 'Angulo', 45, 240, 5, combat.arcDeg, 'g', (v) => {
+      combat.arcDeg = v;
+    });
+    makeSlider(combatSec, 'Cooldown', 0.1, 1.2, 0.02, combat.cooldown, 's', (v) => {
+      combat.cooldown = v;
+    });
+
+    const dRow = makeRow();
+    dRow.append(
+      makeBtn('Ir p/ Boneco', '#2a2238', '#a78bfa', '#e9d5ff', () => {
+        const spot = this.landmark?.getDummySpot?.();
+        if (!spot) return;
+        const len = Math.hypot(spot.x, spot.z) || 1;
+        teleportTo(spot.x - (spot.x / len) * 2.35, spot.z - (spot.z / len) * 2.35, spot);
+      }),
+      makeBtn('Reset Boneco', '#2f2618', '#fbbf24', '#fef3c7', () => {
+        this.landmark?.resetDummy?.(false);
+      })
+    );
+    combatSec.appendChild(dRow);
+
+    const dStatRow = makeRow('6px', '6px');
+    dStatRow.append(
+      makeBtn('Zerar Placar', '#252f38', '#94a3b8', '#e2e8f0', () => {
+        this.landmark?.resetDummyStats?.();
+      })
+    );
+    combatSec.appendChild(dStatRow);
+
+    this._modDummyStatsEl = document.createElement('div');
+    Object.assign(this._modDummyStatsEl.style, {
+      padding: '6px 8px',
+      borderRadius: '6px',
+      background: 'rgba(20, 28, 32, 0.9)',
+      border: '1px solid #334155',
+      fontSize: '11px',
+      color: '#cbd5e1',
+      lineHeight: '1.45',
+    });
+    this._modDummyStatsEl.textContent = 'HP: -- | Golpes: 0 | DPS: 0';
+    combatSec.appendChild(this._modDummyStatsEl);
+
+    // Secao: Mundo e Testes
+    const worldSec = makeSection('Mundo & Testes', '#38bdf8');
+    const seedRow = makeRow();
+    const seedInput = document.createElement('input');
+    seedInput.type = 'number';
+    seedInput.min = '1';
+    seedInput.value = String(this.settings.seed);
+    Object.assign(seedInput.style, {
+      width: '92px',
+      padding: '4px 6px',
+      borderRadius: '6px',
+      border: '1px solid #475569',
+      background: '#0f172a',
+      color: '#f8fafc',
+      fontFamily: 'monospace',
+      fontSize: '11px',
+    });
+    seedRow.append(
+      seedInput,
+      makeBtn('Aplicar', '#1e3a5f', '#60a5fa', '#dbeafe', () => {
+        const val = parseInt(seedInput.value, 10);
+        if (!Number.isFinite(val) || val <= 0) return;
+        const url = new URL(window.location.href);
+        url.searchParams.set('seed', String(val));
+        window.location.href = url.toString();
+      })
+    );
+    worldSec.appendChild(seedRow);
+
+    const seedActions = makeRow();
+    seedActions.append(
+      makeBtn('Nova Seed', '#14532d', '#4ade80', '#dcfce7', () => {
+        const url = new URL(window.location.href);
+        url.searchParams.set('seed', String(Math.floor(1000 + Math.random() * 8999)));
+        window.location.href = url.toString();
+      }),
+      makeBtn('Copiar Link', '#1f2937', '#94a3b8', '#e5e7eb', (btn) => {
+        const url = new URL(window.location.href);
+        url.searchParams.set('seed', String(this.settings.seed));
+        navigator.clipboard?.writeText?.(url.toString());
+        const prev = btn.textContent;
+        btn.textContent = 'Copiado!';
+        setTimeout(() => { btn.textContent = prev; }, 1200);
+      })
+    );
+    worldSec.appendChild(seedActions);
+
+    const warmRow = makeRow();
+    warmRow.append(
+      makeBtn('Calor 100%', '#3b1d12', '#fb923c', '#ffedd5', () => {
+        this.worldObjectives?.setWarmth?.(100);
+      }),
+      makeBtn('Frio 10%', '#0c2a42', '#38bdf8', '#e0f2fe', () => {
+        this.worldObjectives?.setWarmth?.(10);
+      })
+    );
+    worldSec.appendChild(warmRow);
+
+    const poiRow = makeRow();
+    poiRow.append(
+      makeBtn('Acender POIs', '#1a3a22', '#4ade80', '#dcfce7', () => {
+        this.worldObjectives?.setAllPoisLit?.(true);
+      }),
+      makeBtn('Apagar POIs', '#332222', '#f87171', '#fee2e2', () => {
+        this.worldObjectives?.setAllPoisLit?.(false);
+      })
+    );
+    worldSec.appendChild(poiRow);
+
+    const tpRow = makeRow('6px', '0px');
+    tpRow.append(
+      makeBtn('Spawn', '#1e293b', '#64748b', '#e2e8f0', () => {
+        teleportTo(0, 0, { x: 0, z: -15 });
+      }),
+      makeBtn('Cabana', '#1e293b', '#64748b', '#e2e8f0', () => {
+        const cx = Number.isFinite(this.props?.cabinSpot?.x) ? this.props.cabinSpot.x : 34;
+        const cz = Number.isFinite(this.props?.cabinSpot?.z) ? this.props.cabinSpot.z : -34;
+        const len = Math.hypot(cx, cz) || 1;
+        teleportTo(cx - (cx / len) * 5.8, cz - (cz / len) * 5.8, { x: cx, z: cz });
+      }),
+      makeBtn('Prox. POI', '#1e293b', '#64748b', '#e2e8f0', () => {
+        const poi = this.worldObjectives?.getNextUnlitPoi?.(this.player.position);
+        if (!poi) return;
+        const len = Math.hypot(poi.pos.x, poi.pos.z) || 1;
+        teleportTo(poi.pos.x - (poi.pos.x / len) * 3.0, poi.pos.z - (poi.pos.z / len) * 3.0, poi.pos);
+      })
+    );
+    worldSec.appendChild(tpRow);
+
+    // Secao: Jogador
+    const playerSec = makeSection('Jogador (Teste)', '#a3e635');
+    makeSlider(playerSec, 'Velocidade', 0.5, 3.0, 0.1, 1.0, 'x', (v) => {
+      this.settings.player.walkSpeed = baseWalk * v;
+      this.settings.player.runSpeed = baseRun * v;
+    });
+    makeSlider(playerSec, 'Pulo', 0.5, 2.5, 0.1, 1.0, 'x', (v) => {
+      this.settings.player.jumpSpeed = baseJump * v;
+    });
+  }
+
+  _updateModMenuStats() {
+    if (!this._modMenuOpen || !this._modDummyStatsEl) return;
+    const stats = this.landmark?.getDummyStats?.();
+    if (!stats) return;
+    this._modDummyStatsEl.textContent =
+      'HP: ' + stats.hp + '/' + stats.maxHp +
+      ' | Quebras: ' + stats.breaks +
+      ' | Golpes: ' + stats.hits +
+      ' | Dano: ' + stats.totalDamage +
+      ' | DPS: ' + stats.dps;
   }
 
   _updateModMenu() {
@@ -329,12 +650,95 @@ export class Game {
     if (this.input.consumeModMenuToggle()) {
       this._modMenuOpen = !this._modMenuOpen;
       this._modMenuEl.style.display = this._modMenuOpen ? 'block' : 'none';
+      if (this._modMenuOpen && document.pointerLockElement) {
+        this._ignoreNextUnlockPause = true;
+        document.exitPointerLock();
+      }
+      if (this._modMenuOpen) this._updateModMenuStats();
     }
   }
 
-  _updateCycle() {
+  _findCameraHintElement() {
+    const candidates = document.querySelectorAll('div, span, p');
+    for (const el of candidates) {
+      if (el.children.length === 0 && el.textContent.trim().startsWith('Clique na tela')) {
+        return el;
+      }
+    }
+    return null;
+  }
+
+  _setupNightLantern() {
+    this._playerLantern = new THREE.PointLight(0xffb86c, 0, 12, 1.8);
+    this._playerLantern.position.set(0, 1.45, 0.25);
+    this.player.group.add(this._playerLantern);
+  }
+
+  _setupCompassHud() {
+    this._compassEl = document.createElement('div');
+    Object.assign(this._compassEl.style, {
+      position: 'fixed',
+      top: '14px',
+      left: '50%',
+      transform: 'translateX(-50%)',
+      padding: '4px 14px',
+      borderRadius: '999px',
+      background: 'rgba(13, 21, 18, 0.72)',
+      color: '#e2e8f0',
+      fontFamily: 'monospace',
+      fontSize: '12px',
+      fontWeight: 'bold',
+      letterSpacing: '2px',
+      border: '1px solid rgba(148, 163, 184, 0.3)',
+      backdropFilter: 'blur(4px)',
+      pointerEvents: 'none',
+      userSelect: 'none',
+      zIndex: '20',
+      minWidth: '170px',
+      textAlign: 'center',
+    });
+    this._compassEl.textContent = 'N';
+    document.body.appendChild(this._compassEl);
+  }
+
+  _updateCompassHud() {
+    if (!this._compassEl) return;
+    const deg = (((-this.playerCamera.yaw * 180) / Math.PI) % 360 + 360) % 360;
+    const dirs = ['N', 'NE', 'L', 'SE', 'S', 'SO', 'O', 'NO'];
+    const cardinal = dirs[Math.round(deg / 45) % 8];
+    this._compassEl.textContent = `${cardinal} ·${Math.round(deg)}°`;
+  }
+
+  _getFireProximity() {
+    const px = this.player.position.x;
+    const pz = this.player.position.z;
+    let minDist = Math.hypot(px - 0, pz - -15); // Fogueira do spawn
+    if (this.worldObjectives?.pois) {
+      for (const p of this.worldObjectives.pois) {
+        if (!p.lit) continue;
+        const d = Math.hypot(px - p.pos.x, pz - p.pos.z);
+        if (d < minDist) minDist = d;
+      }
+    }
+    return THREE.MathUtils.clamp(1 - minDist / 16, 0, 1);
+  }
+
+  _updateCycle(dt = 0.016) {
+    // Transição suave (lerp) quando o jogador clica em Dia / Tarde / Noite no MODMENU
+    if (typeof this._targetSkyTime === 'number') {
+      const diff = Math.atan2(
+        Math.sin(this._targetSkyTime - this.sky.time),
+        Math.cos(this._targetSkyTime - this.sky.time)
+      );
+      if (Math.abs(diff) < 0.01) {
+        this.sky.time = this._targetSkyTime;
+        this._targetSkyTime = null;
+      } else {
+        this.sky.time = (this.sky.time + diff * (1 - Math.exp(-5.0 * dt)) + Math.PI * 2) % (Math.PI * 2);
+      }
+    }
+
     // Aplica a velocidade configurada no MODMENU
-    // Se o ciclo estiver pausado, define velocidade 0
     const baseSpeed = this.settings.sky.time?.speed ?? 0.05;
     const effectiveSpeed = this._cycleEnabled ? baseSpeed * this._cycleSpeedMultiplier : 0;
     this.sky.setSpeed(effectiveSpeed);
@@ -342,21 +746,26 @@ export class Game {
     // Ajusta a iluminação global baseada na posição do sol
     const t = this.sky.time;
     const sunHeight = Math.sin(t);
+    const nightFactor = this.sky._nightFactor ?? 0;
 
     // Cor e intensidade da iluminação direcional (Sol)
     if (this.sunLight) {
       const sunIntensity = Math.max(0, sunHeight) * 1.85;
       this.sunLight.intensity = sunIntensity;
-      // Atualiza direção da luz do Sol
-      const radius = 95;
-      this.sunDir.set(
-        Math.cos(t) * 0.48,
-        sunHeight,
-        -0.67
-      ).normalize();
+      this.sunDir.set(Math.cos(t) * 0.48, sunHeight, -0.67).normalize();
     }
 
-    // Áudio: muda para modo noturno quando sol se põe (t > π)
+    // Luar azulado mínimo para não ficar breu total à noite
+    if (this.hemiLight) {
+      this.hemiLight.intensity = THREE.MathUtils.lerp(0.92, 0.28, nightFactor);
+    }
+
+    // Lanterninha quente no personagem durante a noite
+    if (this._playerLantern) {
+      this._playerLantern.intensity = nightFactor * (3.2 + Math.sin(this.elapsed * 7.5) * 0.22);
+    }
+
+    // Áudio: muda para modo noturno quando sol se põe
     this.audio.setNightMode(sunHeight < -0.1);
   }
 
@@ -379,9 +788,9 @@ export class Game {
     this._wasGrounded = p.grounded;
 
     this.dust.update(dt);
-    this.audio.update(dt, this.elapsed, p.windStrength);
+    this.audio.update(dt, this.elapsed, p.windStrength, this._getFireProximity());
     this.ocean.update(this.elapsed);
-    this.landmark.update(this.elapsed);
+    this.landmark.update(this.elapsed, dt, this.camera);
     this.props.update(this.elapsed, dt, Math.sin(this.sky.time));
   }
 
@@ -420,22 +829,47 @@ export class Game {
     this.elapsed += dt;
 
     this._updateModMenu();
-    this._updateCycle();
+    this._updateCycle(dt);
+    if (this._cameraHintEl) {
+      this._cameraHintEl.style.opacity =
+        document.pointerLockElement || this.isPaused || this._modMenuOpen ? '0' : '1';
+    }
 
     this.player.update(dt, this.input, this.playerCamera.yaw, this.props);
     this.landmark.resolve(this.player.position, this.settings.player.radius);
     this.player.group.position.copy(this.player.position);
+    if (this.player.consumeAttackStart?.()) {
+      this.audio?.swordSwing?.();
+    }
+    const atkHit = this.player.consumeAttackHit?.();
+    if (atkHit) {
+      const res = this.landmark.hitDummy(
+        atkHit.origin,
+        atkHit.forwardX,
+        atkHit.forwardZ,
+        atkHit.range,
+        atkHit.arcDeg,
+        atkHit.damage
+      );
+      if (res?.hit) {
+        this.audio?.woodHit?.(res.broken ? 1.35 : 1.0);
+        if (res.broken) this.audio?.dummyBreak?.();
+        this.dust?.emit?.(res.pos, false, res.broken ? 14 : 6, 1.5);
+      }
+    }
+    this._updateModMenuStats();
     this.worldObjectives?.update(dt, this.player.position, this.elapsed, this.sky?.time ?? 1.2, this.audio);
     this._updateFeedback(dt);
     this.playerCamera.update(dt, this.player, this.input, this.terrain);
     this._updateCameraHud();
+    this._updateCompassHud();
     this._updateSunFollow();
     this._updateFps();
     this._updateWindEffects(dt);
 
     this.grass.update(this.elapsed, this.player.position);
     this.sky.update(dt, this.player.position);
-    this.pollen.update(this.elapsed, this.player.position, dt, this._windVisual);
+    this.pollen.update(this.elapsed, this.player.position, dt, this._windVisual, this.sky._nightFactor ?? 0);
 
     const hasShake = this._windVisual > 0.01;
     if (hasShake) {

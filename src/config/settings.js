@@ -76,6 +76,19 @@ export const SETTINGS = {
     jumpBuffer: 0.12,
   },
 
+  combat: {
+    enabled: true,
+    damage: 25,
+    range: 2.8,
+    arcDeg: 115,
+    cooldown: 0.42,
+    swingDuration: 0.28,
+    hitTime: 0.11,
+    showHitbox: false,
+    dummyMaxHp: 100,
+    dummyAutoReset: true,
+  },
+
   camera: {
     thirdMinDist: 3.0,
     thirdMaxDist: 16.0,

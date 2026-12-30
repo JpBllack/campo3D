@@ -3,6 +3,7 @@ export class InputManager {
     this.domElement = domElement;
     this.keys = new Set();
     this._jumpPressed = false;
+    this._attackPressed = false;
     this._toggleCameraPressed = false;
     this._cycleRightPressed = false;
     this._cycleLeftPressed = false;
@@ -37,9 +38,15 @@ export class InputManager {
   }
 
   _onKeyDown(event) {
+    if (event.target && (event.target.tagName === 'INPUT' || event.target.tagName === 'TEXTAREA')) {
+      return;
+    }
     if (event.code === 'Space') {
       event.preventDefault();
       if (!event.repeat) this._jumpPressed = true;
+    }
+    if (event.code === 'KeyF' && !event.repeat) {
+      this._attackPressed = true;
     }
     if (event.code === 'KeyV' && !event.repeat) {
       this._toggleCameraPressed = true;
@@ -79,7 +86,11 @@ export class InputManager {
   }
 
   _onPointerDown(event) {
-    if (event.button === 0 && document.pointerLockElement !== this.domElement) {
+    const wasLocked = document.pointerLockElement === this.domElement;
+    if (event.button === 0 && wasLocked) {
+      this._attackPressed = true;
+    }
+    if (event.button === 0 && !wasLocked) {
       const lock = this.domElement.requestPointerLock?.();
       lock?.catch?.(() => {});
     }
@@ -135,6 +146,12 @@ export class InputManager {
     const jumped = this._jumpPressed;
     this._jumpPressed = false;
     return jumped;
+  }
+
+  consumeAttack() {
+    const attacked = this._attackPressed;
+    this._attackPressed = false;
+    return attacked;
   }
 
   consumeToggleCamera() {

@@ -101,11 +101,11 @@ export class Grass {
       if (normal.y < 0.77) continue;
 
       const densityMask = fbm(x * 0.04, z * 0.04, 2, 2.0, 0.5, this.settings.seed + 88) * 0.5 + 0.5;
-      if (densityMask < 0.16 && rng() > 0.35) continue;
+      if (densityMask < 0.08 && rng() > 0.55) continue;
 
-      const heightBoost = smoothstep(0.25, 0.85, densityMask);
-      const bladeHeight = minHeight + (maxHeight - minHeight) * (0.28 + rng() * 0.72 * (0.75 + heightBoost * 0.35));
-      const bladeWidth = 1.05 + rng() * 0.75;
+      const heightBoost = smoothstep(0.2, 0.85, densityMask);
+      const bladeHeight = minHeight + (maxHeight - minHeight) * (0.32 + rng() * 0.68 * (0.78 + heightBoost * 0.34));
+      const bladeWidth = 1.18 + rng() * 0.78;
 
       offsets.push(x, y - 0.025, z);
       scales.push(bladeWidth, bladeHeight);

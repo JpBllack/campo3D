@@ -84,13 +84,20 @@ export class WorldObjectives {
       addBox(0.75, 0.65, 0.75, mats.wood, -2.4, ly(-2.4, 1.8) + 0.3, 1.8, rng() * Math.PI);
       addBox(0.75, 0.65, 0.75, mats.wood, -3.3, ly(-3.3, 2.3) + 0.3, 2.3, rng() * Math.PI);
     } else if (tpl.type === 'ruins') {
-      for (let i = 0; i < 5; i++) {
-        const a = (i / 5) * Math.PI * 2 + rng() * 0.25;
-        const ox = Math.cos(a) * 4.2;
-        const oz = Math.sin(a) * 4.2;
-        const h = 1.9 + rng() * 2.1;
-        addBox(0.68, h, 0.68, mats.stone, ox, ly(ox, oz) + h * 0.45, oz, a, i === 2 ? 0.22 : (rng() - 0.5) * 0.08);
+      for (let i = 0; i < 6; i++) {
+        const a = (i / 6) * Math.PI * 2 + (rng() - 0.5) * 0.28;
+        const rad = 3.9 + rng() * 0.7;
+        const ox = Math.cos(a) * rad;
+        const oz = Math.sin(a) * rad;
+        const h = 1.6 + rng() * 2.5;
+        const w = 0.56 + rng() * 0.34;
+        const d = 0.52 + rng() * 0.28;
+        const tilt = i === 2 ? 0.26 : i === 4 ? -0.19 : (rng() - 0.5) * 0.14;
+        addBox(w, h, d, i % 2 === 0 ? mats.stone : mats.dark, ox, ly(ox, oz) + h * 0.42, oz, a + (rng() - 0.5) * 0.4, tilt);
       }
+      // Pedras quebradas caídas no chão da ruína
+      addBox(0.62, 0.48, 1.55, mats.stone, 1.9, ly(1.9, 2.7) + 0.22, 2.7, 0.7, 0.08);
+      addBox(0.54, 0.42, 1.25, mats.dark, -2.4, ly(-2.4, 2.1) + 0.2, 2.1, -0.5, -0.06);
     } else if (tpl.type === 'lookout') {
       const ox = 3.0;
       const oz = 2.0;
@@ -192,8 +199,8 @@ export class WorldObjectives {
       flame.visible = false;
       root.add(flame);
 
-      const light = new THREE.PointLight(0xff8c2a, 0, 22, 1.5);
-      light.position.y = 2.0;
+      const light = new THREE.PointLight(0xff922b, 0, 26, 1.45);
+      light.position.y = 2.1;
       root.add(light);
 
       const beam = new THREE.Mesh(
@@ -201,7 +208,7 @@ export class WorldObjectives {
         new THREE.MeshBasicMaterial({
           color: tpl.color,
           transparent: true,
-          opacity: 0.08,
+          opacity: 0.14,
           side: THREE.DoubleSide,
           depthWrite: false,
           blending: THREE.AdditiveBlending,
@@ -209,9 +216,39 @@ export class WorldObjectives {
       );
       root.add(beam);
 
+      // Fumaça que sobe quando o sinalizador é aceso (substitui o feixe gigante)
+      const smokeGroup = new THREE.Group();
+      const smokeMat = new THREE.MeshBasicMaterial({
+        color: 0xd8dee6,
+        transparent: true,
+        opacity: 0.22,
+        depthWrite: false,
+      });
+      const smokePuffs = [];
+      for (let s = 0; s < 5; s++) {
+        const puff = new THREE.Mesh(new THREE.SphereGeometry(0.45 + s * 0.16, 7, 6), smokeMat);
+        puff.position.set(0, 1.4 + s * 1.15, 0);
+        smokeGroup.add(puff);
+        smokePuffs.push(puff);
+      }
+      smokeGroup.visible = false;
+      root.add(smokeGroup);
+
       this.props?.clearArea?.(pos.x, pos.z, 7.2);
       this.group.add(root);
-      this.pois.push({ id, name: tpl.name, pos, flame, light, beam, lit: false, charge: 0 });
+      this.pois.push({
+        id,
+        name: tpl.name,
+        pos,
+        flame,
+        light,
+        beam,
+        smokeGroup,
+        smokePuffs,
+        lit: false,
+        charge: 0,
+        baseColor: tpl.color,
+      });
     });
   }
 
@@ -328,31 +365,7 @@ export class WorldObjectives {
     this._targetEl = document.createElement('div');
     Object.assign(this._targetEl.style, { marginTop: '5px', fontSize: '11px', color: '#cbd5e1' });
 
-    const btn = document.createElement('button');
-    btn.textContent = 'Novo Mundo (Seed)';
-    Object.assign(btn.style, {
-      marginTop: '7px',
-      width: '100%',
-      padding: '5px 8px',
-      borderRadius: '7px',
-      cursor: 'pointer',
-      border: '1px solid rgba(74,222,128,0.5)',
-      background: 'rgba(22,101,52,0.55)',
-      color: '#dcfce7',
-      fontSize: '11px',
-      fontWeight: '700',
-    });
-    const stopProp = (e) => e.stopPropagation();
-    btn.addEventListener('pointerdown', stopProp);
-    btn.addEventListener('mousedown', stopProp);
-    btn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const url = new URL(window.location.href);
-      url.searchParams.set('seed', String(Math.floor(1000 + Math.random() * 8999)));
-      window.location.href = url.toString();
-    });
-
-    hud.append(row, this._statusEl, this._biomeEl, bg, this._targetEl, btn);
+    hud.append(row, this._statusEl, this._biomeEl, bg, this._targetEl);
     document.body.appendChild(hud);
 
     this._toastEl = document.createElement('div');
@@ -385,6 +398,48 @@ export class WorldObjectives {
     this._toastTimer = 3.2;
   }
 
+  setAllPoisLit(lit) {
+    let count = 0;
+    for (const p of this.pois) {
+      p.lit = Boolean(lit);
+      p.charge = 0;
+      p.flame.visible = Boolean(lit);
+      if (lit) {
+        p.beam.visible = false;
+        if (p.smokeGroup) p.smokeGroup.visible = true;
+        count++;
+      } else {
+        p.light.intensity = 0;
+        p.beam.visible = true;
+        p.beam.material.color.setHex(p.baseColor ?? 0xf97316);
+        if (p.smokeGroup) p.smokeGroup.visible = false;
+      }
+    }
+    this.litCount = count;
+    this._hudAccum = 1;
+    this._toast(lit ? 'Todos os POIs acesos (MODMENU).' : 'Todos os POIs apagados (MODMENU).', lit ? '#4ade80' : '#94a3b8');
+  }
+
+  setWarmth(value) {
+    this.warmth = clamp(value, 0, 100);
+    this._freezeWarn = 0;
+    this._hudAccum = 1;
+  }
+
+  getNextUnlitPoi(playerPos) {
+    let best = null;
+    let bestDist = Infinity;
+    for (const p of this.pois) {
+      if (p.lit) continue;
+      const d = Math.hypot(playerPos.x - p.pos.x, playerPos.z - p.pos.z);
+      if (d < bestDist) {
+        bestDist = d;
+        best = p;
+      }
+    }
+    return best;
+  }
+
   update(dt, playerPos, elapsed, timeAngle, audio) {
     if (this._toastTimer > 0) {
       this._toastTimer -= dt;
@@ -399,14 +454,27 @@ export class WorldObjectives {
     for (const p of this.pois) {
       const d = Math.hypot(playerPos.x - p.pos.x, playerPos.z - p.pos.z);
       if (p.lit) {
-        const sx = 1 + Math.sin(elapsed * 9.5 + p.id) * 0.14;
-        const sy = 1 + Math.cos(elapsed * 12.5 + p.id) * 0.22;
+        const sx = 1 + Math.sin(elapsed * 9.5 + p.id) * 0.16;
+        const sy = 1 + Math.cos(elapsed * 12.5 + p.id) * 0.25;
         p.flame.scale.set(sx, sy, sx);
-        p.light.intensity = 2.8 + Math.sin(elapsed * 8.5 + p.id) * 0.45;
-        p.beam.material.opacity = isNight ? 0.26 : 0.09;
+        p.light.intensity = (isNight ? 18 : 6.5) + Math.sin(elapsed * 11 + p.id) * 2.2 + Math.sin(elapsed * 23) * 1.1;
+        p.beam.visible = false;
+        if (p.smokeGroup) {
+          p.smokeGroup.visible = true;
+          p.smokePuffs.forEach((puff, si) => {
+            const cycle = (elapsed * 0.45 + si * 0.2 + p.id * 0.17) % 1;
+            puff.position.y = 1.4 + cycle * 9.5;
+            puff.position.x = Math.sin(elapsed * 0.8 + si + p.id) * (0.25 + cycle * 1.4);
+            puff.position.z = Math.cos(elapsed * 0.6 + si * 1.3) * (0.2 + cycle * 1.1);
+            const sc = 0.6 + cycle * 1.6;
+            puff.scale.setScalar(sc);
+          });
+        }
         if (d < 8.5) warm = true;
       } else {
-        p.beam.material.opacity = (isNight ? 0.1 : 0.05) + Math.sin(elapsed * 2 + p.id) * 0.02;
+        p.beam.visible = true;
+        if (p.smokeGroup) p.smokeGroup.visible = false;
+        p.beam.material.opacity = (isNight ? 0.2 : 0.09) + Math.sin(elapsed * 2.4 + p.id) * 0.04;
         if (d < nextDist) {
           nextDist = d;
           nextPoi = p;
@@ -416,7 +484,8 @@ export class WorldObjectives {
           if (p.charge >= 0.45) {
             p.lit = true;
             p.flame.visible = true;
-            p.beam.material.color.setHex(0xffb703);
+            p.beam.visible = false;
+            if (p.smokeGroup) p.smokeGroup.visible = true;
             this.litCount++;
             audio?.pickup?.();
             const allLit = this.litCount === this.pois.length;
