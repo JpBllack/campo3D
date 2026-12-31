@@ -11,7 +11,7 @@ import { Landmark } from '../world/Landmark.js';
 import { WorldObjectives } from '../world/WorldObjectives.js';
 import { GameAudio } from './Audio.js';
 import { Dust } from '../entities/Dust.js';
-import { Player } from '../entities/Player.js';
+import { Player, WEAPON_TIERS, WEAPON_DEFS, SHIELD_DEFS } from '../entities/Player.js';
 import { PlayerCamera } from '../entities/PlayerCamera.js';
 
 export class Game {
@@ -69,11 +69,14 @@ export class Game {
     this._initPauseMenu();
     this._setupFpsCounter();
     this._setupWindEffects();
+    this._setupEquipToast();
     this._setupModMenu();
     this._setupNightLantern();
     this._setupCompassHud();
     this._cameraHintEl = this._findCameraHintElement();
     this.worldObjectives = new WorldObjectives(this.scene, this.terrain, this.props, this.settings);
+    this.player.onEquipChange = () => this._syncModEquipUi();
+    this._syncModEquipUi();
 
     this.start();
   }
@@ -456,6 +459,9 @@ export class Game {
         valEl.textContent = (step < 1 ? num.toFixed(step < 0.1 ? 2 : 1) : Math.round(num)) + unit;
         onInput(num);
       });
+      input._valEl = valEl;
+      input._step = step;
+      input._unit = unit;
       wrap.append(top, input);
       parent.appendChild(wrap);
       return input;
@@ -485,7 +491,7 @@ export class Game {
     makeToggle(combatSec, 'Auto-Reset Boneco', combat.dummyAutoReset, (v) => {
       combat.dummyAutoReset = v;
     });
-    makeSlider(combatSec, 'Dano', 5, 100, 5, combat.damage, '', (v) => {
+    this._modDamageSlider = makeSlider(combatSec, 'Dano', 5, 120, 1, combat.damage, '', (v) => {
       combat.damage = v;
     });
     makeSlider(combatSec, 'Alcance', 1.5, 6.0, 0.1, combat.range, 'm', (v) => {
@@ -622,6 +628,95 @@ export class Game {
     );
     worldSec.appendChild(tpRow);
 
+    // Secao: Equipamentos (Espadas & Escudos)
+    const equipSec = makeSection('Equipamentos (Q / E)', '#fbbf24');
+    this._modEquipLabelEl = document.createElement('div');
+    Object.assign(this._modEquipLabelEl.style, {
+      fontSize: '10px',
+      color: '#cbd5e1',
+      marginBottom: '6px',
+      lineHeight: '1.35',
+    });
+    equipSec.appendChild(this._modEquipLabelEl);
+
+    const tierLabels = { wood: 'Mad.', iron: 'Ferro', steel: 'Aço', legend: 'Lend.' };
+    const swordLbl = document.createElement('div');
+    swordLbl.textContent = 'Espada [Q]:';
+    Object.assign(swordLbl.style, { fontSize: '10px', color: '#94a3b8', marginBottom: '3px' });
+    equipSec.appendChild(swordLbl);
+    const swordRow = makeRow('4px', '6px');
+    this._modSwordBtns = {};
+    for (const tier of WEAPON_TIERS) {
+      const btn = makeBtn(tierLabels[tier], '#1e293b', '#475569', '#e2e8f0', async () => {
+        const def = await this.player.loadWeaponTier('right', tier);
+        if (def) {
+          this.audio?.equip?.();
+          this._showEquipToast(`${def.name} (${def.damage} dano)`);
+        }
+      });
+      btn.style.padding = '4px 2px';
+      btn.style.fontSize = '10px';
+      this._modSwordBtns[tier] = btn;
+      swordRow.appendChild(btn);
+    }
+    equipSec.appendChild(swordRow);
+
+    const shieldLbl = document.createElement('div');
+    shieldLbl.textContent = 'Escudo [E]:';
+    Object.assign(shieldLbl.style, { fontSize: '10px', color: '#94a3b8', marginBottom: '3px' });
+    equipSec.appendChild(shieldLbl);
+    const shieldRow = makeRow('4px', '4px');
+    this._modShieldBtns = {};
+    for (const tier of WEAPON_TIERS) {
+      const btn = makeBtn(tierLabels[tier], '#1e293b', '#475569', '#e2e8f0', async () => {
+        const def = await this.player.loadWeaponTier('left', tier);
+        if (def) {
+          this.audio?.equip?.();
+          this._showEquipToast(def.name);
+        }
+      });
+      btn.style.padding = '4px 2px';
+      btn.style.fontSize = '10px';
+      this._modShieldBtns[tier] = btn;
+      shieldRow.appendChild(btn);
+    }
+    const unequipShieldBtn = makeBtn('×', '#331e1e', '#ef4444', '#fca5a5', () => {
+      this.player.unequipSlot('left');
+      this.audio?.equip?.();
+      this._showEquipToast('Escudo guardado');
+    });
+    unequipShieldBtn.style.flex = '0 0 24px';
+    unequipShieldBtn.style.padding = '4px 0';
+    unequipShieldBtn.title = 'Remover escudo';
+    shieldRow.appendChild(unequipShieldBtn);
+    equipSec.appendChild(shieldRow);
+
+    // Secao: Preview de Animações Mixamo
+    const animSec = makeSection('Animações (Preview)', '#c084fc');
+    const animList = [
+      ['idle', 'Idle'], ['combatIdle', 'Combat'], ['combatIdleLong', 'Long'],
+      ['walk', 'Walk'], ['run', 'Run'], ['runStop', 'Stop'],
+      ['jump', 'Jump'], ['roll', 'Roll (C)'], ['rollRun', 'RollRun'],
+      ['slash', 'Slash'], ['slash2', 'Slash2'], ['attack', 'Attack'],
+      ['impact', 'Impact'], ['impact2', 'Impact2'],
+    ];
+    const animGrid = document.createElement('div');
+    Object.assign(animGrid.style, {
+      display: 'grid',
+      gridTemplateColumns: 'repeat(3, 1fr)',
+      gap: '4px',
+    });
+    for (const [state, label] of animList) {
+      const btn = makeBtn(label, '#231b30', '#6d28d9', '#e9d5ff', () => {
+        const ok = this.player.previewAnimation?.(state);
+        if (!ok) this._showEquipToast(`Clipe não encontrado: ${state}`);
+      });
+      btn.style.padding = '4px 2px';
+      btn.style.fontSize = '10px';
+      animGrid.appendChild(btn);
+    }
+    animSec.appendChild(animGrid);
+
     // Secao: Jogador
     const playerSec = makeSection('Jogador (Teste)', '#a3e635');
     makeSlider(playerSec, 'Velocidade', 0.5, 3.0, 0.1, 1.0, 'x', (v) => {
@@ -645,6 +740,90 @@ export class Game {
       ' | DPS: ' + stats.dps;
   }
 
+  _setupEquipToast() {
+    this._equipToastTimer = 0;
+    this._equipToastEl = document.createElement('div');
+    Object.assign(this._equipToastEl.style, {
+      position: 'fixed',
+      bottom: '132px',
+      left: '50%',
+      transform: 'translateX(-50%)',
+      padding: '6px 14px',
+      borderRadius: '8px',
+      background: 'rgba(12, 18, 14, 0.88)',
+      border: '1px solid rgba(251, 191, 36, 0.55)',
+      color: '#fef3c7',
+      fontFamily: 'monospace',
+      fontSize: '12px',
+      fontWeight: 'bold',
+      letterSpacing: '0.4px',
+      pointerEvents: 'none',
+      userSelect: 'none',
+      opacity: '0',
+      transition: 'opacity 0.2s ease',
+      zIndex: '25',
+    });
+    document.body.appendChild(this._equipToastEl);
+  }
+
+  _showEquipToast(text, duration = 2.1) {
+    if (!this._equipToastEl) return;
+    this._equipToastEl.textContent = text;
+    this._equipToastEl.style.opacity = '1';
+    this._equipToastTimer = duration;
+  }
+
+  _syncModEquipUi() {
+    const tiers = this.player?.equippedTiers || {};
+    const highlight = (btnMap, activeTier, accentBorder, accentBg) => {
+      if (!btnMap) return;
+      for (const [tier, btn] of Object.entries(btnMap)) {
+        const on = tier === activeTier;
+        btn.style.background = on ? accentBg : '#1e293b';
+        btn.style.borderColor = on ? accentBorder : '#475569';
+        btn.style.color = on ? '#f8fafc' : '#cbd5e1';
+      }
+    };
+    highlight(this._modSwordBtns, tiers.right, '#4ade80', '#166534');
+    highlight(this._modShieldBtns, tiers.left, '#38bdf8', '#075985');
+
+    if (this._modEquipLabelEl) {
+      const sName = tiers.right ? WEAPON_DEFS[tiers.right]?.name : 'Nenhuma';
+      const shName = tiers.left ? SHIELD_DEFS[tiers.left]?.name : 'Nenhum';
+      this._modEquipLabelEl.textContent = `Espada: ${sName} | Escudo: ${shName}`;
+    }
+    if (this._modDamageSlider && this.settings?.combat) {
+      const dmg = this.settings.combat.damage;
+      this._modDamageSlider.value = String(dmg);
+      if (this._modDamageSlider._valEl) {
+        this._modDamageSlider._valEl.textContent = String(Math.round(dmg)) + (this._modDamageSlider._unit || '');
+      }
+    }
+  }
+
+  _updateEquipmentInput(dt) {
+    if (this._equipToastTimer > 0) {
+      this._equipToastTimer -= dt;
+      if (this._equipToastTimer <= 0 && this._equipToastEl) {
+        this._equipToastEl.style.opacity = '0';
+      }
+    }
+    if (this.input.consumeCycleRight()) {
+      this.player.cycleWeaponTier('right').then((def) => {
+        if (!def) return;
+        this.audio?.equip?.();
+        this._showEquipToast(`[Q] ${def.name} (${def.damage} dano)`);
+      });
+    }
+    if (this.input.consumeCycleLeft()) {
+      this.player.cycleWeaponTier('left').then((def) => {
+        if (!def) return;
+        this.audio?.equip?.();
+        this._showEquipToast(`[E] ${def.name}`);
+      });
+    }
+  }
+
   _updateModMenu() {
     // Abrir/Fechar MODMENU com Shift + G
     if (this.input.consumeModMenuToggle()) {
@@ -654,7 +833,10 @@ export class Game {
         this._ignoreNextUnlockPause = true;
         document.exitPointerLock();
       }
-      if (this._modMenuOpen) this._updateModMenuStats();
+      if (this._modMenuOpen) {
+        this._updateModMenuStats();
+        this._syncModEquipUi();
+      }
     }
   }
 
@@ -829,6 +1011,7 @@ export class Game {
     this.elapsed += dt;
 
     this._updateModMenu();
+    this._updateEquipmentInput(dt);
     this._updateCycle(dt);
     if (this._cameraHintEl) {
       this._cameraHintEl.style.opacity =

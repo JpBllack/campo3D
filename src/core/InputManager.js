@@ -4,6 +4,7 @@ export class InputManager {
     this.keys = new Set();
     this._jumpPressed = false;
     this._attackPressed = false;
+    this._rollPressed = false;
     this._toggleCameraPressed = false;
     this._cycleRightPressed = false;
     this._cycleLeftPressed = false;
@@ -47,6 +48,9 @@ export class InputManager {
     }
     if (event.code === 'KeyF' && !event.repeat) {
       this._attackPressed = true;
+    }
+    if (event.code === 'KeyC' && !event.repeat) {
+      this._rollPressed = true;
     }
     if (event.code === 'KeyV' && !event.repeat) {
       this._toggleCameraPressed = true;
@@ -152,6 +156,12 @@ export class InputManager {
     const attacked = this._attackPressed;
     this._attackPressed = false;
     return attacked;
+  }
+
+  consumeRoll() {
+    const rolled = this._rollPressed;
+    this._rollPressed = false;
+    return rolled;
   }
 
   consumeToggleCamera() {

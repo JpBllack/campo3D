@@ -4,11 +4,32 @@ import { clamp } from '../core/noise.js';
 
 const UP = new THREE.Vector3(0, 1, 0);
 
-const MODEL_PATH = './assets/models/KayKit_Adventurers_2.0_FREE/Characters/gltf/Rogue.glb';
-const ANIM_PATHS = [
-  './assets/models/KayKit_Adventurers_2.0_FREE/Animations/gltf/Rig_Medium/Rig_Medium_General.glb',
-  './assets/models/KayKit_Adventurers_2.0_FREE/Animations/gltf/Rig_Medium/Rig_Medium_MovementBasic.glb',
-];
+const MODEL_PATH = './assets/models/player.glb';
+const MODEL_TARGET_HEIGHT = 1.72;
+const MODEL_YAW_OFFSET = 0;
+
+export const WEAPON_TIERS = ['wood', 'iron', 'steel', 'legend'];
+
+export const WEAPON_DEFS = {
+  wood: { id: 'sword_wood', name: 'Espada de Madeira', path: './assets/weapons/sword_wood.glb', slot: 'right', damage: 20, targetLength: 1.02, gripFrac: 0.16 },
+  iron: { id: 'sword_iron', name: 'Espada de Ferro', path: './assets/weapons/sword_iron.glb', slot: 'right', damage: 32, targetLength: 1.08, gripFrac: 0.16 },
+  steel: { id: 'sword_steel', name: 'Espada de Aço', path: './assets/weapons/sword.glb', slot: 'right', damage: 45, targetLength: 1.12, gripFrac: 0.16 },
+  legend: { id: 'sword_legend', name: 'Espada Lendária', path: './assets/weapons/sword_legend.glb', slot: 'right', damage: 70, targetLength: 1.18, gripFrac: 0.16 },
+};
+
+export const SHIELD_DEFS = {
+  wood: { id: 'shield_wood', name: 'Escudo de Madeira', path: './assets/weapons/shield_wood.glb', slot: 'left', targetLength: 0.68 },
+  iron: { id: 'shield_iron', name: 'Escudo de Ferro', path: './assets/weapons/shield_iron.glb', slot: 'left', targetLength: 0.72 },
+  steel: { id: 'shield_steel', name: 'Escudo de Aço', path: './assets/weapons/shield_steel.glb', slot: 'left', targetLength: 0.76 },
+  legend: { id: 'shield_legend', name: 'Escudo Lendário', path: './assets/weapons/shield_legend.glb', slot: 'left', targetLength: 0.80 },
+};
+
+const ONE_SHOT_STATES = new Set(['jump', 'runStop', 'roll', 'rollRun', 'slash', 'slash2', 'attack', 'slash3', 'impact', 'impact2']);
+const DEFAULT_EQUIP_OFFSETS = {
+  right: { pos: [0, 0.04, 0.02], rot: [Math.PI * 0.5, 0, 0], scale: 1.0 },
+  left: { pos: [0, 0.05, 0.06], rot: [0, Math.PI * 0.5, 0], scale: 1.0 },
+  back: { pos: [0, 0.14, -0.22], rot: [0, Math.PI, 0.35], scale: 1.0 },
+};
 
 function createContactShadowTexture() {
   const canvas = document.createElement('canvas');
@@ -60,10 +81,29 @@ export class Player {
     this.mixer = null;
     this.actions = {};
     this.currentActionName = null;
+    this._activeOneShot = null;
+    this._combatStanceTimer = 0;
+    this._combatIdleVariant = 'combatIdle';
+    this._slashComboIndex = 0;
+    this._slashComboResetTimer = 0;
+    this._rollTimer = 0;
+    this._rollDir = new THREE.Vector2(0, 1);
+    this._rollCooldown = 0;
+    this._wasSprintingTime = 0;
+    this._lastLocomotion = 'idle';
     this.bones = {};
     this.equipped = { right: null, left: null, back: null };
+    this.equippedTiers = { right: null, left: null };
     this._equippedMeshes = { right: null, left: null, back: null };
     this._pendingEquip = {};
+    this._equipOffsets = {
+      right: { pos: [...DEFAULT_EQUIP_OFFSETS.right.pos], rot: [...DEFAULT_EQUIP_OFFSETS.right.rot], scale: DEFAULT_EQUIP_OFFSETS.right.scale },
+      left: { pos: [...DEFAULT_EQUIP_OFFSETS.left.pos], rot: [...DEFAULT_EQUIP_OFFSETS.left.rot], scale: DEFAULT_EQUIP_OFFSETS.left.scale },
+      back: { pos: [...DEFAULT_EQUIP_OFFSETS.back.pos], rot: [...DEFAULT_EQUIP_OFFSETS.back.rot], scale: DEFAULT_EQUIP_OFFSETS.back.scale },
+    };
+    this._gltfLoader = new GLTFLoader();
+    this._weaponCache = new Map();
+    this._weaponLoadToken = { right: 0, left: 0 };
     this._loadModelAndAnimations();
 
     this._buildContactShadow(scene);
@@ -74,14 +114,8 @@ export class Player {
   }
 
   async _loadModelAndAnimations() {
-    const loader = new GLTFLoader();
-
     try {
-      const [charGltf, ...animGltfs] = await Promise.all([
-        loader.loadAsync(MODEL_PATH),
-        ...ANIM_PATHS.map((path) => loader.loadAsync(path)),
-      ]);
-
+      const charGltf = await this._gltfLoader.loadAsync(MODEL_PATH);
       const model = charGltf.scene;
 
       model.traverse((child) => {
@@ -94,140 +128,469 @@ export class Player {
         }
       });
 
+      model.rotation.y = MODEL_YAW_OFFSET;
+      model.updateMatrixWorld(true);
+
       const box = new THREE.Box3().setFromObject(model);
       const size = new THREE.Vector3();
       box.getSize(size);
 
-      const targetHeight = 1.72;
-      if (size.y > 0.001) {
-        const scale = targetHeight / size.y;
+      if (Number.isFinite(size.y) && size.y > 0.001) {
+        const scale = MODEL_TARGET_HEIGHT / size.y;
         model.scale.setScalar(scale);
         model.updateMatrixWorld(true);
       }
 
       const scaledBox = new THREE.Box3().setFromObject(model);
-      model.position.y -= scaledBox.min.y;
+      if (Number.isFinite(scaledBox.min.y)) {
+        model.position.y -= scaledBox.min.y;
+      }
+      model.updateMatrixWorld(true);
 
       this.model = model;
       this.bodyPivot.add(model);
       this.fallbackGroup.visible = false;
       this._detectEquipmentBones(model);
       this._attachSwordToRig();
+
+      let hasPendingRight = false;
+      let hasPendingLeft = false;
       for (const slot of ['right', 'left', 'back']) {
         if (this._pendingEquip[slot]) {
+          if (slot === 'right') hasPendingRight = true;
+          if (slot === 'left') hasPendingLeft = true;
           const { itemDef, templateScene } = this._pendingEquip[slot];
           delete this._pendingEquip[slot];
           this.equipItem(slot, itemDef, templateScene);
         }
       }
 
-      const allClips = [
-        ...(charGltf.animations || []),
-        ...animGltfs.flatMap((g) => g.animations || []),
-      ];
+      if (!hasPendingRight) this.loadWeaponTier('right', 'wood');
+      if (!hasPendingLeft) this.loadWeaponTier('left', 'wood');
 
-      console.log('[Player] Clipes carregados:', allClips.map((c) => c.name));
+      const allClips = charGltf.animations || [];
+      this.allClipNames = allClips.map((c) => c.name);
+      console.log('[Player] Clipes encontrados em player.glb:', this.allClipNames);
 
       if (allClips.length > 0) {
+        this._stripHorizontalRootMotion(allClips);
         this.mixer = new THREE.AnimationMixer(model);
+        this.mixer.addEventListener('finished', (e) => this._onActionFinished(e));
 
-        const pickClip = (candidates, keyword) => {
-          for (const name of candidates) {
-            const exact = allClips.find((c) => c.name.toLowerCase() === name);
-            if (exact) return exact;
+        const norm = (s) => (s || '')
+          .replace(/^.*\|/, '')
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, '_')
+          .replace(/^_+|_+$/g, '');
+
+        const specs = [
+          { state: 'idle', exact: ['idle', 'neutral_idle', 'breathing_idle', 'standing_idle', 'idle_a'], inc: ['idle'], exc: ['combat', 'sword', 'shield', 'jump', 'fall', 'long', '2', 'b'] },
+          { state: 'combatIdle', exact: ['combatidle', 'combat_idle', 'idle_combat', 'sword_and_shield_idle', 'sword_idle'], inc: ['combat_idle', 'combatidle', 'sword_and_shield_idle'], exc: ['long', '2', 'b'] },
+          { state: 'combatIdleLong', exact: ['combatidlelong', 'combat_idle_long', 'combatidle2', 'combat_idle_2', 'sword_and_shield_idle_2', 'idle_2', 'idle2'], inc: ['combatidlelong', 'idle_long', 'combat_idle_2'], exc: ['jump', 'fall'] },
+          { state: 'walk', exact: ['walk', 'walking', 'sword_and_shield_walk', 'walking_a'], inc: ['walk'], exc: ['back', 'left', 'right', 'strafe', 'stop'] },
+          { state: 'walkBack', exact: ['walkback', 'walk_back', 'walking_backwards', 'walk_backward', 'sword_and_shield_walk_backwards'], inc: ['back', 'backward'], exc: ['run', 'roll'] },
+          { state: 'strafeLeft', exact: ['strafeleft', 'strafe_left', 'left_strafe', 'walk_left'], inc: ['strafe_left', 'left_strafe', 'walk_left'], exc: ['right'] },
+          { state: 'strafeRight', exact: ['straferight', 'strafe_right', 'right_strafe', 'walk_right'], inc: ['strafe_right', 'right_strafe', 'walk_right'], exc: ['left'] },
+          { state: 'run', exact: ['run', 'running', 'sword_and_shield_run', 'sprint', 'fast_run', 'running_a'], inc: ['run', 'sprint'], exc: ['stop', 'roll', 'jump', 'back'] },
+          { state: 'runStop', exact: ['runstop', 'run_stop', 'run_to_stop', 'stop_running', 'sword_and_shield_run_to_stop'], inc: ['run_stop', 'runstop', 'to_stop', 'stop'], exc: ['roll'] },
+          { state: 'jump', exact: ['jump', 'jumping', 'jump_start', 'sword_and_shield_jump'], inc: ['jump'], exc: ['idle', 'fall', 'land'] },
+          { state: 'fall', exact: ['fall', 'falling', 'falling_idle', 'jump_idle', 'in_air'], inc: ['fall', 'in_air', 'jump_idle'], exc: [] },
+          { state: 'rollRun', exact: ['rollrun', 'roll_run', 'run_roll', 'running_roll', 'sprint_to_roll', 'dive_roll', 'sprinting_forward_roll'], inc: ['rollrun', 'roll_run', 'run_roll', 'running_roll', 'sprint_to_roll', 'dive_roll'], exc: [] },
+          { state: 'roll', exact: ['roll', 'dodge_roll', 'dodge', 'sword_and_shield_roll'], inc: ['roll', 'dodge'], exc: ['run'] },
+          { state: 'slash', exact: ['slash', 'slash_1', 'slash1', 'sword_and_shield_slash'], inc: ['slash'], exc: ['2', '3'] },
+          { state: 'slash2', exact: ['slash2', 'slash_2', 'sword_and_shield_slash_2'], inc: ['slash_2', 'slash2'], exc: ['3'] },
+          { state: 'attack', exact: ['attack', 'attack_1', 'attack1', 'sword_and_shield_attack', 'slash3', 'slash_3'], inc: ['attack', 'slash3', 'slash_3'], exc: [] },
+          { state: 'impact', exact: ['impact', 'impact_1', 'impact1', 'hit', 'sword_and_shield_impact'], inc: ['impact', 'hit'], exc: ['2'] },
+          { state: 'impact2', exact: ['impact2', 'impact_2', 'hit_2', 'hit2', 'sword_and_shield_impact_2'], inc: ['impact2', 'impact_2', 'hit2', 'hit_2'], exc: [] },
+        ];
+
+        const used = new Set();
+        const clipMap = {};
+
+        // Passada 1: match exato normalizado (evita colisoes como Idle vs CombatIdle)
+        for (const spec of specs) {
+          const found = allClips.find((c) => !used.has(c) && spec.exact.includes(norm(c.name)));
+          if (found) {
+            used.add(found);
+            clipMap[spec.state] = found;
           }
-          return allClips.find((c) => c.name.toLowerCase().includes(keyword)) || null;
-        };
+        }
 
-        const clipMap = {
-          idle: pickClip(['idle_a', 'idle', 'idle_b'], 'idle'),
-          walk: pickClip(['walking_a', 'walking_b', 'walk_a', 'walk'], 'walk'),
-          run: pickClip(['running_a', 'running_b', 'run_a', 'run'], 'run'),
-          jump: pickClip(['jump_start', 'jump_full_short', 'jump_idle', 'jump'], 'jump'),
-          fall: pickClip(['jump_idle', 'falling', 'fall'], 'fall'),
-        };
+        // Passada 2: fallback por substring apenas para estados ainda nao preenchidos
+        for (const spec of specs) {
+          if (clipMap[spec.state]) continue;
+          const found = allClips.find((c) => {
+            if (used.has(c)) return false;
+            const n = norm(c.name);
+            return spec.inc.some((inc) => n.includes(inc)) && !spec.exc.some((ex) => n.includes(ex));
+          });
+          if (found) {
+            used.add(found);
+            clipMap[spec.state] = found;
+          }
+        }
 
+        const mappedLog = {};
         for (const [state, clip] of Object.entries(clipMap)) {
-          if (!clip) continue;
           const action = this.mixer.clipAction(clip);
-          if (state === 'jump') {
+          if (ONE_SHOT_STATES.has(state)) {
             action.setLoop(THREE.LoopOnce, 1);
-            action.clampWhenFinished = true;
+            action.clampWhenFinished = state === 'jump';
           } else {
             action.setLoop(THREE.LoopRepeat, Infinity);
           }
           this.actions[state] = action;
+          mappedLog[state] = clip.name;
         }
 
-        if (!this.actions.fall && this.actions.jump) {
-          this.actions.fall = this.actions.jump;
-        }
+        if (!this.actions.idle && this.actions.combatIdle) this.actions.idle = this.actions.combatIdle;
+        if (!this.actions.combatIdle && this.actions.idle) this.actions.combatIdle = this.actions.idle;
+        if (!this.actions.fall && this.actions.jump) this.actions.fall = this.actions.jump;
+        if (!this.actions.roll && this.actions.rollRun) this.actions.roll = this.actions.rollRun;
+        if (!this.actions.rollRun && this.actions.roll) this.actions.rollRun = this.actions.roll;
 
-        console.log('[Player] Estados mapeados:', Object.keys(this.actions));
+        const unmapped = allClips.filter((c) => !used.has(c)).map((c) => c.name);
+        console.log('[Player] Estados mapeados:', mappedLog);
+        if (unmapped.length > 0) console.log('[Player] Clipes não mapeados:', unmapped);
         this._playAction('idle', 0.0, 1.0);
       }
     } catch (err) {
-      console.error('[Player] Erro ao carregar Rogue.glb / animações:', err);
+      console.error('[Player] Erro ao carregar player.glb / animações:', err);
     }
   }
 
-  _playAction(name, fadeDuration = 0.18, timeScale = 1.0) {
+  _stripHorizontalRootMotion(clips) {
+    const hips = this.bones.hips;
+    if (!hips || !hips.parent) return;
+
+    const parentQuat = new THREE.Quaternion();
+    const parentScale = new THREE.Vector3(1, 1, 1);
+    hips.parent.getWorldQuaternion(parentQuat);
+    hips.parent.getWorldScale(parentScale);
+
+    // Detecta qual eixo local do Hips corresponde ao eixo vertical do mundo (Y)
+    const axes = [
+      new THREE.Vector3(1, 0, 0).applyQuaternion(parentQuat),
+      new THREE.Vector3(0, 1, 0).applyQuaternion(parentQuat),
+      new THREE.Vector3(0, 0, 1).applyQuaternion(parentQuat),
+    ];
+    let upIdx = 1;
+    let bestDot = -1;
+    for (let i = 0; i < 3; i++) {
+      const d = Math.abs(axes[i].y);
+      if (d > bestDot) {
+        bestDot = d;
+        upIdx = i;
+      }
+    }
+    const horizAxes = [0, 1, 2].filter((i) => i !== upIdx);
+    const scaleArr = [Math.abs(parentScale.x) || 1, Math.abs(parentScale.y) || 1, Math.abs(parentScale.z) || 1];
+    const stripped = [];
+
+    for (const clip of clips) {
+      for (const track of clip.tracks) {
+        if (!track.name.endsWith('.position')) continue;
+        const lower = track.name.toLowerCase();
+        if (!/(^|[\/:|_])(mixamorig\d*:?)?(hips|pelvis)\.position$/.test(lower)) continue;
+        const vals = track.values;
+        if (!vals || vals.length < 6) continue;
+        let modified = false;
+        for (const ax of horizAxes) {
+          let minV = vals[ax];
+          let maxV = vals[ax];
+          for (let i = ax; i < vals.length; i += 3) {
+            if (vals[i] < minV) minV = vals[i];
+            if (vals[i] > maxV) maxV = vals[i];
+          }
+          const worldRange = (maxV - minV) * scaleArr[ax];
+          if (worldRange > 0.25) {
+            const anchor = vals[ax];
+            for (let i = ax; i < vals.length; i += 3) {
+              vals[i] = anchor;
+            }
+            modified = true;
+          }
+        }
+        if (modified) stripped.push(clip.name);
+      }
+    }
+    if (stripped.length > 0) {
+      console.log('[Player] Root motion horizontal travado em:', [...new Set(stripped)]);
+    }
+  }
+
+  _onActionFinished(e) {
+    const finishedAction = e.action;
+    if (!this._activeOneShot) return;
+    if (this.actions[this._activeOneShot] === finishedAction) {
+      const prev = this._activeOneShot;
+      this._activeOneShot = null;
+      if (prev === 'roll' || prev === 'rollRun') {
+        this._rollTimer = 0;
+      }
+    }
+  }
+
+  _playAction(name, fadeDuration = 0.18, timeScale = 1.0, forceRestart = false) {
     if (!this.mixer) return;
     const nextAction = this.actions[name];
     if (!nextAction) return;
 
-    if (this.currentActionName === name) {
+    const prevAction = this.currentActionName ? this.actions[this.currentActionName] : null;
+    if (!forceRestart && (this.currentActionName === name || (prevAction && prevAction === nextAction && nextAction.isRunning()))) {
       nextAction.setEffectiveTimeScale(timeScale);
       return;
     }
 
-    const prevAction = this.currentActionName ? this.actions[this.currentActionName] : null;
     nextAction.reset();
+    nextAction.enabled = true;
     nextAction.setEffectiveTimeScale(timeScale);
     nextAction.setEffectiveWeight(1);
+    nextAction.play();
 
     if (prevAction && prevAction !== nextAction) {
-      prevAction.fadeOut(fadeDuration);
-      nextAction.fadeIn(fadeDuration);
+      if (fadeDuration > 0) {
+        prevAction.crossFadeTo(nextAction, fadeDuration, false);
+      } else {
+        prevAction.stop();
+      }
+      for (const act of Object.values(this.actions)) {
+        if (act !== nextAction && act !== prevAction && act.isRunning()) {
+          act.fadeOut(Math.max(0.05, fadeDuration));
+        }
+      }
     }
 
-    nextAction.play();
     this.currentActionName = name;
+  }
+
+  _playOneShot(name, fadeDuration = 0.1, timeScale = 1.0) {
+    if (!this.mixer || !this.actions[name]) return false;
+    this._activeOneShot = name;
+    this._playAction(name, fadeDuration, timeScale, true);
+    return true;
+  }
+
+  playImpact() {
+    const candidates = ['impact', 'impact2'].filter((k) => Boolean(this.actions[k]));
+    if (candidates.length === 0) return false;
+    this._impactToggle = !this._impactToggle;
+    const chosen = candidates[this._impactToggle ? 0 : Math.min(1, candidates.length - 1)];
+    this._combatStanceTimer = 8.0;
+    this._attackTimer = 0;
+    this._attackHitPending = false;
+    return this._playOneShot(chosen, 0.08, 1.0);
+  }
+
+  triggerRoll(dirX, dirZ, isRunning = false) {
+    if (!this.grounded || this._rollTimer > 0 || this._rollCooldown > 0) return false;
+    let dx = dirX;
+    let dz = dirZ;
+    const len = Math.hypot(dx, dz);
+    if (len > 0.001) {
+      dx /= len;
+      dz /= len;
+    } else {
+      dx = Math.sin(this.facingYaw);
+      dz = Math.cos(this.facingYaw);
+    }
+
+    this._rollDir.set(dx, dz);
+    this._rollIsRun = Boolean(isRunning && len > 0.001 && this.actions.rollRun);
+    const state = this._rollIsRun ? 'rollRun' : (this.actions.roll ? 'roll' : 'rollRun');
+    const clipDur = this.actions[state]?.getClip?.()?.duration || 0.68;
+    this._rollTimer = clamp(clipDur * 0.85, 0.44, 0.98);
+    this._rollCooldown = this._rollTimer + 0.16;
+    this._attackTimer = 0;
+    this._attackHitPending = false;
+    this.facingYaw = Math.atan2(dx, dz);
+    this._playOneShot(state, 0.09, 1.08);
+    return true;
+  }
+
+  previewAnimation(state) {
+    if (!this.mixer || !this.actions[state]) return false;
+    if (ONE_SHOT_STATES.has(state)) {
+      if (state === 'roll' || state === 'rollRun') {
+        this._rollCooldown = 0;
+        this._rollTimer = 0;
+        return this.triggerRoll(Math.sin(this.facingYaw), Math.cos(this.facingYaw), state === 'rollRun');
+      }
+      return this._playOneShot(state, 0.1, 1.0);
+    }
+    this._activeOneShot = null;
+    if (state === 'combatIdle' || state === 'combatIdleLong') {
+      this._combatStanceTimer = 10.0;
+      this._combatIdleVariant = state;
+    } else if (state === 'idle') {
+      this._combatStanceTimer = 0;
+    }
+    this._playAction(state, 0.16, 1.0, true);
+    return true;
   }
 
   _detectEquipmentBones(model) {
     this.bones = {};
+    const norm = (s) => (s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+    const isFinger = (n) => n.includes('index') || n.includes('middle') || n.includes('ring') || n.includes('pinky') || n.includes('thumb');
+    const matchExact = (n, list) => list.includes(n);
+
     model.traverse((obj) => {
-      const lower = (obj.name || '').toLowerCase();
-      if (!this.bones.right && (lower === 'handslot.r' || lower === 'handslotr' || lower === 'handslot_r')) {
+      const n = norm(obj.name);
+      if (!n) return;
+      if (!this.bones.right && matchExact(n, ['mixamorigrighthand', 'righthand', 'handslotr', 'handr'])) {
         this.bones.right = obj;
       }
-      if (!this.bones.left && (lower === 'handslot.l' || lower === 'handslotl' || lower === 'handslot_l')) {
+      if (!this.bones.left && matchExact(n, ['mixamoriglefthand', 'lefthand', 'handslotl', 'handl'])) {
         this.bones.left = obj;
       }
-      if (!this.bones.back && (lower === 'chest' || lower === 'spine2' || lower === 'spine_02' || lower === 'torso')) {
+      if (!this.bones.leftForeArm && matchExact(n, ['mixamorigleftforearm', 'leftforearm'])) {
+        this.bones.leftForeArm = obj;
+      }
+      if (!this.bones.back && matchExact(n, ['mixamorigspine2', 'spine2', 'mixamorigspine1', 'chest', 'upperchest', 'torso'])) {
         this.bones.back = obj;
       }
+      if (!this.bones.hips && matchExact(n, ['mixamorighips', 'hips', 'pelvis'])) {
+        this.bones.hips = obj;
+      }
     });
-    if (!this.bones.right || !this.bones.left || !this.bones.back) {
+
+    if (!this.bones.right || !this.bones.left || !this.bones.back || !this.bones.hips) {
       model.traverse((obj) => {
-        const lower = (obj.name || '').toLowerCase();
-        if (!this.bones.right && ((lower.includes('hand') && lower.endsWith('.r')) || lower.includes('hand_r') || lower.includes('righthand'))) {
+        const n = norm(obj.name);
+        if (!n) return;
+        if (!this.bones.right && !isFinger(n) && (n.includes('righthand') || n.includes('handr'))) {
           this.bones.right = obj;
         }
-        if (!this.bones.left && ((lower.includes('hand') && lower.endsWith('.l')) || lower.includes('hand_l') || lower.includes('lefthand'))) {
+        if (!this.bones.left && !isFinger(n) && (n.includes('lefthand') || n.includes('handl'))) {
           this.bones.left = obj;
         }
-        if (!this.bones.back && lower.includes('spine')) {
+        if (!this.bones.back && n.includes('spine')) {
           this.bones.back = obj;
+        }
+        if (!this.bones.hips && (n.includes('hips') || n.includes('pelvis'))) {
+          this.bones.hips = obj;
         }
       });
     }
-    console.log('[Player] Slots de equipamento:', {
+
+    console.log('[Player] Ossos detectados:', {
       right: this.bones.right?.name || 'fallback',
       left: this.bones.left?.name || 'fallback',
       back: this.bones.back?.name || 'fallback',
+      hips: this.bones.hips?.name || 'não encontrado',
     });
+  }
+
+  _getBoneInvScale(bone) {
+    if (!bone || !this.model) return 1;
+    bone.updateWorldMatrix(true, false);
+    const ws = new THREE.Vector3(1, 1, 1);
+    bone.getWorldScale(ws);
+    const avg = (Math.abs(ws.x) + Math.abs(ws.y) + Math.abs(ws.z)) / 3;
+    return avg > 0.0001 ? 1 / avg : 1;
+  }
+
+  _normalizeWeaponTemplate(rawScene, itemDef) {
+    const root = new THREE.Group();
+    const inner = rawScene.clone(true);
+    inner.traverse((child) => {
+      if (child.isMesh) {
+        child.castShadow = true;
+        child.receiveShadow = true;
+      }
+    });
+    root.add(inner);
+    root.updateMatrixWorld(true);
+
+    const box = new THREE.Box3().setFromObject(inner);
+    const size = new THREE.Vector3();
+    box.getSize(size);
+
+    const maxDim = Math.max(size.x, size.y, size.z);
+    const targetLength = itemDef.targetLength ?? (itemDef.slot === 'left' ? 0.72 : 1.08);
+    if (Number.isFinite(maxDim) && maxDim > 0.0001) {
+      inner.scale.multiplyScalar(targetLength / maxDim);
+      inner.updateMatrixWorld(true);
+    }
+
+    if (itemDef.slot === 'right') {
+      if (size.x > size.y && size.x >= size.z) {
+        inner.rotation.z += Math.PI * 0.5;
+      } else if (size.z > size.y && size.z >= size.x) {
+        inner.rotation.x -= Math.PI * 0.5;
+      }
+      inner.updateMatrixWorld(true);
+    }
+
+    const alignedBox = new THREE.Box3().setFromObject(inner);
+    const alignedCenter = new THREE.Vector3();
+    alignedBox.getCenter(alignedCenter);
+    inner.position.x -= alignedCenter.x;
+    inner.position.z -= alignedCenter.z;
+
+    if (itemDef.slot === 'right') {
+      const gripFrac = itemDef.gripFrac ?? 0.16;
+      inner.position.y -= alignedBox.min.y + targetLength * gripFrac;
+    } else {
+      inner.position.y -= alignedCenter.y;
+    }
+    return root;
+  }
+
+  async loadWeaponTier(slot, tier) {
+    const defs = slot === 'left' ? SHIELD_DEFS : WEAPON_DEFS;
+    const def = defs[tier];
+    if (!def) return null;
+
+    const token = (this._weaponLoadToken[slot] || 0) + 1;
+    this._weaponLoadToken[slot] = token;
+
+    try {
+      let template = this._weaponCache.get(def.id);
+      if (!template) {
+        const gltf = await this._gltfLoader.loadAsync(def.path);
+        template = this._normalizeWeaponTemplate(gltf.scene, def);
+        this._weaponCache.set(def.id, template);
+      }
+      if (this._weaponLoadToken[slot] !== token) return def;
+
+      this.equipItem(slot, def, template, { preNormalized: true });
+      this.equippedTiers[slot] = tier;
+      if (slot === 'right' && this.settings?.combat && Number.isFinite(def.damage)) {
+        this.settings.combat.damage = def.damage;
+      }
+      this.onEquipChange?.(slot, def, tier);
+      return def;
+    } catch (err) {
+      console.error(`[Player] Erro ao carregar ${def.path}:`, err);
+      return null;
+    }
+  }
+
+  async cycleWeaponTier(slot) {
+    const current = this.equippedTiers[slot];
+    const idx = current ? WEAPON_TIERS.indexOf(current) : -1;
+    const nextTier = WEAPON_TIERS[(idx + 1) % WEAPON_TIERS.length];
+    return this.loadWeaponTier(slot, nextTier);
+  }
+
+  setEquipOffset(slot, { pos, rot, scale } = {}) {
+    const off = this._equipOffsets[slot];
+    if (!off) return;
+    if (pos) off.pos = [...pos];
+    if (rot) off.rot = [...rot];
+    if (typeof scale === 'number') off.scale = scale;
+
+    const holder = this._equippedMeshes[slot];
+    if (!holder) return;
+    const bone = this.bones[slot];
+    if (bone) {
+      const invScale = this._getBoneInvScale(bone);
+      holder.scale.setScalar(off.scale * invScale);
+      holder.position.set(off.pos[0] * invScale, off.pos[1] * invScale, off.pos[2] * invScale);
+      holder.rotation.set(off.rot[0], off.rot[1], off.rot[2]);
+    }
   }
 
   unequipSlot(slot) {
@@ -237,10 +600,15 @@ export class Player {
     }
     this._equippedMeshes[slot] = null;
     this.equipped[slot] = null;
+    if (slot === 'right' || slot === 'left') this.equippedTiers[slot] = null;
     delete this._pendingEquip[slot];
+    if (slot === 'right' && this.swordGroup) {
+      this.swordGroup.visible = Boolean(this.settings?.combat?.enabled);
+    }
+    this.onEquipChange?.(slot, null, null);
   }
 
-  equipItem(slot, itemDef, templateScene) {
+  equipItem(slot, itemDef, templateScene, options = {}) {
     if (!slot || !itemDef || !templateScene) return;
     if (!this.model) {
       this._pendingEquip[slot] = { itemDef, templateScene };
@@ -250,47 +618,43 @@ export class Player {
     this.unequipSlot(slot);
 
     const holder = new THREE.Group();
-    const clone = templateScene.clone(true);
-    clone.traverse((child) => {
-      if (child.isMesh) {
-        child.castShadow = true;
-        child.receiveShadow = true;
-      }
-    });
+    const clone = options.preNormalized
+      ? templateScene.clone(true)
+      : this._normalizeWeaponTemplate(templateScene, { ...itemDef, slot });
     holder.add(clone);
 
     const bone = this.bones[slot];
-    const isBoneAttach = Boolean(bone);
-    const baseScale = itemDef.equipScale ?? 1.0;
+    const off = this._equipOffsets[slot] || DEFAULT_EQUIP_OFFSETS[slot] || { pos: [0, 0, 0], rot: [0, 0, 0], scale: 1 };
+    const baseScale = itemDef.equipScale ?? off.scale ?? 1.0;
+    const pos = itemDef.equipPos ?? off.pos;
+    const rot = itemDef.equipRot ?? off.rot;
 
-    if (isBoneAttach) {
-      holder.scale.setScalar(baseScale);
-      if (slot === 'back') {
-        holder.position.set(...(itemDef.equipPos ?? [0, 0.14, -0.34]));
-        holder.rotation.set(...(itemDef.equipRot ?? [0, Math.PI, 0.35]));
-      } else {
-        holder.position.set(...(itemDef.equipPos ?? [0, 0, 0]));
-        holder.rotation.set(...(itemDef.equipRot ?? [0, 0, 0]));
-      }
+    if (bone) {
+      const invScale = this._getBoneInvScale(bone);
+      holder.scale.setScalar(baseScale * invScale);
+      holder.position.set(pos[0] * invScale, pos[1] * invScale, pos[2] * invScale);
+      holder.rotation.set(rot[0], rot[1], rot[2]);
       bone.add(holder);
     } else {
-      const modelScale = this.model.scale?.x || 0.78;
-      holder.scale.setScalar(baseScale * modelScale);
+      holder.scale.setScalar(baseScale);
       if (slot === 'right') {
         holder.position.set(0.36, 0.86, 0.2);
-        holder.rotation.set(...(itemDef.equipRot ?? [Math.PI * 0.1, 0, 0]));
+        holder.rotation.set(rot[0], rot[1], rot[2]);
       } else if (slot === 'left') {
         holder.position.set(-0.36, 0.86, 0.2);
-        holder.rotation.set(...(itemDef.equipRot ?? [0, 0, 0]));
+        holder.rotation.set(rot[0], rot[1], rot[2]);
       } else {
         holder.position.set(0, 1.02, -0.24);
-        holder.rotation.set(...(itemDef.equipRot ?? [0, Math.PI, 0.35]));
+        holder.rotation.set(rot[0], rot[1], rot[2]);
       }
       this.bodyPivot.add(holder);
     }
 
     this._equippedMeshes[slot] = holder;
     this.equipped[slot] = itemDef.id;
+    if (slot === 'right' && this.swordGroup) {
+      this.swordGroup.visible = false;
+    }
   }
 
   _buildCharacter() {
@@ -514,15 +878,37 @@ export class Player {
       moveZ /= moveLen;
     }
 
-    const isRunning = input.isRunning();
-    const maxSpeed = isRunning ? cfg.runSpeed : cfg.walkSpeed;
-    const targetVx = moveX * maxSpeed;
-    const targetVz = moveZ * maxSpeed;
-    const accel = this.grounded ? 14 : 6.5;
-    const blend = 1 - Math.exp(-accel * dt);
+    this._rollCooldown = Math.max(0, this._rollCooldown - dt);
+    this._combatStanceTimer = Math.max(0, this._combatStanceTimer - dt);
+    if (this._slashComboResetTimer > 0) {
+      this._slashComboResetTimer = Math.max(0, this._slashComboResetTimer - dt);
+      if (this._slashComboResetTimer === 0) this._slashComboIndex = 0;
+    }
 
-    this.velocity.x += (targetVx - this.velocity.x) * blend;
-    this.velocity.z += (targetVz - this.velocity.z) * blend;
+    const isRunning = input.isRunning();
+    const wantsRoll = input.consumeRoll ? input.consumeRoll() : false;
+    if (wantsRoll && this.grounded) {
+      this.triggerRoll(moveX, moveZ, isRunning);
+    }
+
+    if (this._rollTimer > 0) {
+      this._rollTimer = Math.max(0, this._rollTimer - dt);
+      const rollSpeed = this._rollIsRun ? cfg.runSpeed * 1.15 : cfg.runSpeed * 0.92;
+      this.velocity.x = this._rollDir.x * rollSpeed;
+      this.velocity.z = this._rollDir.y * rollSpeed;
+      if (this._rollTimer === 0 && (this._activeOneShot === 'roll' || this._activeOneShot === 'rollRun')) {
+        this._activeOneShot = null;
+      }
+    } else {
+      const maxSpeed = isRunning ? cfg.runSpeed : cfg.walkSpeed;
+      const targetVx = moveX * maxSpeed;
+      const targetVz = moveZ * maxSpeed;
+      const accel = this.grounded ? 14 : 6.5;
+      const blend = 1 - Math.exp(-accel * dt);
+
+      this.velocity.x += (targetVx - this.velocity.x) * blend;
+      this.velocity.z += (targetVz - this.velocity.z) * blend;
+    }
 
     // Buffer de pulo e coyote time deixam a subida nas pedras e montanhas bem gostosa
     if (input.consumeJump()) this.jumpBufferTimer = cfg.jumpBuffer;
@@ -536,6 +922,10 @@ export class Player {
       this.grounded = false;
       this.coyoteTimer = 0;
       this.jumpBufferTimer = 0;
+      this._rollTimer = 0;
+      if (this._activeOneShot === 'roll' || this._activeOneShot === 'rollRun') {
+        this._activeOneShot = null;
+      }
     }
 
     const wasGrounded = this.grounded;
@@ -618,10 +1008,14 @@ export class Player {
 
     // Rotação suave do personagem para a direção de movimento
     const horizSpeed = Math.hypot(this.velocity.x, this.velocity.z);
-    if (isMoving && horizSpeed > 0.25) {
+    if (this._rollTimer <= 0 && isMoving && horizSpeed > 0.25) {
       const targetYaw = Math.atan2(this.velocity.x, this.velocity.z);
       const diff = Math.atan2(Math.sin(targetYaw - this.facingYaw), Math.cos(targetYaw - this.facingYaw));
       this.facingYaw += diff * (1 - Math.exp(-12 * dt));
+    }
+    if (this.mixer && this.grounded && horizSpeed > 0.35 && this._rollTimer <= 0) {
+      const speedRatio = clamp(horizSpeed / cfg.walkSpeed, 0, 1.8);
+      this.walkCycle += dt * (7.2 + speedRatio * 3.8);
     }
 
     this._checkAttackInput(dt, input, cameraYaw);
@@ -656,21 +1050,60 @@ export class Player {
       this.mixer.update(dt);
 
       if (!this.grounded) {
+        if (this._activeOneShot && this._activeOneShot !== 'jump') {
+          this._activeOneShot = null;
+        }
         if (this.velocity.y > 0.5 && this.actions.jump) {
           this._playAction('jump', 0.12, 1.0);
-        } else if (this.actions.fall) {
+        } else if (this.actions.fall && this.actions.fall !== this.actions.jump) {
           this._playAction('fall', 0.18, 1.0);
+        } else if (this.actions.jump && this.currentActionName !== 'jump') {
+          this._playAction('jump', 0.12, 1.0);
         }
-      } else if (horizSpeed > 0.35) {
+        this._lastLocomotion = 'air';
+        return;
+      }
+
+      if (this._activeOneShot === 'jump') {
+        this._activeOneShot = null;
+      }
+
+      if (this._activeOneShot) {
+        return;
+      }
+
+      if (horizSpeed > 0.35) {
+        this._idleStandTime = 0;
         if ((isRunning || horizSpeed > cfg.walkSpeed * 1.15) && this.actions.run) {
-          const ts = clamp(horizSpeed / cfg.runSpeed, 0.75, 1.45);
+          this._wasSprintingTime = (this._wasSprintingTime || 0) + dt;
+          const ts = clamp(horizSpeed / cfg.runSpeed, 0.78, 1.4);
           this._playAction('run', 0.16, ts);
+          this._lastLocomotion = 'run';
         } else if (this.actions.walk) {
-          const ts = clamp(horizSpeed / cfg.walkSpeed, 0.65, 1.4);
+          this._wasSprintingTime = Math.max(0, (this._wasSprintingTime || 0) - dt * 2);
+          const ts = clamp(horizSpeed / cfg.walkSpeed, 0.7, 1.35);
           this._playAction('walk', 0.16, ts);
+          this._lastLocomotion = 'walk';
         }
-      } else if (this.actions.idle) {
-        this._playAction('idle', 0.22, 1.0);
+      } else {
+        if (this._lastLocomotion === 'run' && (this._wasSprintingTime || 0) > 0.45 && this.actions.runStop) {
+          this._wasSprintingTime = 0;
+          this._lastLocomotion = 'idle';
+          this._playOneShot('runStop', 0.12, 1.1);
+          return;
+        }
+        this._wasSprintingTime = 0;
+        this._lastLocomotion = 'idle';
+        this._idleStandTime = (this._idleStandTime || 0) + dt;
+
+        if (this._combatStanceTimer > 0 && (this.actions.combatIdle || this.actions.combatIdleLong)) {
+          const targetIdle = (this._idleStandTime > 4.0 && this.actions.combatIdleLong)
+            ? 'combatIdleLong'
+            : (this.actions.combatIdle ? 'combatIdle' : 'combatIdleLong');
+          this._playAction(targetIdle, 0.24, 1.0);
+        } else if (this.actions.idle) {
+          this._playAction('idle', 0.22, 1.0);
+        }
       }
       return;
     }
@@ -818,10 +1251,11 @@ export class Player {
     }
 
     if (this.model && this.bones.right) {
-      const invScale = 1 / (this.model.scale?.x || 1);
+      const invScale = this._getBoneInvScale(this.bones.right);
       this.swordGroup.scale.setScalar(invScale);
       this.swordGroup.position.set(0, 0, 0);
       this.swordGroup.rotation.set(0.22, 0, 0);
+      this.swordGroup.visible = Boolean(this.settings?.combat?.enabled && !this._equippedMeshes.right);
       this.bones.right.add(this.swordGroup);
     } else if (this.model) {
       this.swordGroup.scale.setScalar(1.0);
@@ -877,11 +1311,13 @@ export class Player {
     const wantsAttack = input.consumeAttack ? input.consumeAttack() : false;
     if (!cfg || !cfg.enabled) {
       if (this.swordGroup) this.swordGroup.visible = false;
+      if (this._equippedMeshes.right) this._equippedMeshes.right.visible = false;
       return;
     }
-    if (this.swordGroup) this.swordGroup.visible = true;
+    if (this.swordGroup) this.swordGroup.visible = !this._equippedMeshes.right;
+    if (this._equippedMeshes.right) this._equippedMeshes.right.visible = true;
 
-    if (wantsAttack && this._attackCooldown <= 0) {
+    if (wantsAttack && this._attackCooldown <= 0 && this._rollTimer <= 0) {
       this._attackDuration = Math.max(0.12, cfg.swingDuration ?? 0.28);
       this._attackTimer = this._attackDuration;
       this._attackCooldown = Math.max(this._attackDuration * 0.7, cfg.cooldown ?? 0.42);
@@ -890,6 +1326,18 @@ export class Player {
       this._attackHitDone = false;
       this._attackHitPending = false;
       this.facingYaw = cameraYaw + Math.PI;
+      this._combatStanceTimer = 8.0;
+      this._idleStandTime = 0;
+
+      const attackClips = ['slash', 'slash2', 'attack'].filter((k) => Boolean(this.actions[k]));
+      if (this.mixer && attackClips.length > 0) {
+        const clipState = attackClips[this._slashComboIndex % attackClips.length];
+        this._slashComboIndex = (this._slashComboIndex + 1) % attackClips.length;
+        this._slashComboResetTimer = 1.6;
+        const rawDur = this.actions[clipState]?.getClip?.()?.duration || 0.7;
+        const ts = clamp(rawDur / Math.max(0.45, this._attackCooldown * 1.45), 0.9, 1.85);
+        this._playOneShot(clipState, 0.08, ts);
+      }
     }
 
     if (this._attackTimer > 0) {
@@ -951,9 +1399,15 @@ export class Player {
         this._slashMesh.visible = false;
       }
 
-      this.bodyPivot.rotation.y = twist;
-      this.bodyPivot.position.z = lunge;
-      if (this.swordGroup) {
+      const hasMixamoAttack = Boolean(this.mixer && (this.actions.slash || this.actions.slash2 || this.actions.attack));
+      if (hasMixamoAttack) {
+        this.bodyPivot.rotation.y = 0;
+        this.bodyPivot.position.z = 0;
+      } else {
+        this.bodyPivot.rotation.y = twist;
+        this.bodyPivot.position.z = lunge;
+      }
+      if (this.swordGroup && this.swordGroup.visible) {
         this.swordGroup.rotation.set(swordPitch, 0, swordRoll);
       }
     } else {
