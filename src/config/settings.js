@@ -51,10 +51,11 @@ export const SETTINGS = {
   },
 
   props: {
-    pineCount: 92,
-    oakCount: 38,
-    rockCount: 82,
-    flowerCount: 460,
+    pineCount: 112,
+    oakCount: 46,
+    rockCount: 92,
+    flowerCount: 520,
+    mushroomCount: 220,
   },
 
   pollen: {

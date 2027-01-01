@@ -3,6 +3,11 @@ import { createSeededRandom, fbm } from '../core/noise.js';
 
 const UP = new THREE.Vector3(0, 1, 0);
 const DOWN = new THREE.Vector3(0, -1, 0);
+const ZERO_MATRIX = new THREE.Matrix4().makeScale(0, 0, 0);
+
+const CAMPFIRE_POS = { x: 0, z: -15 };
+const ARCH_POS = { x: 0, z: -26 };
+const DUMMY_POS = { x: 4.0, z: -6.8 };
 
 function mergeColoredGeometries(parts) {
   let totalVerts = 0;
@@ -46,6 +51,18 @@ function mergeColoredGeometries(parts) {
   return merged;
 }
 
+function sampleCatmullRom2D(points, samplesPerSpan = 8) {
+  const curve = new THREE.CatmullRomCurve3(
+    points.map((p) => new THREE.Vector3(p.x, 0, p.z)),
+    false,
+    'catmullrom',
+    0.55
+  );
+  const total = Math.max(4, (points.length - 1) * samplesPerSpan);
+  const pts = curve.getPoints(total);
+  return pts.map((v) => ({ x: v.x, z: v.z }));
+}
+
 export class Props {
   constructor(scene, terrain, settings) {
     this.scene = scene;
@@ -73,11 +90,19 @@ export class Props {
     this._porchBounds = null;
     this._postColliders = [];
 
-    this.cabinSpot = this._findCabinSpot();
+    this._flowerEntries = [];
+    this._flowerMeshes = [];
+    this._mushroomEntries = [];
+    this._mushroomMeshes = [];
 
+    this.cabinSpot = this._findCabinSpot();
+    this._buildProceduralTrail();
+
+    this._buildRockProxyAndTemplates();
     this._buildTrees();
     this._buildRocks();
     this._buildFlowers();
+    this._buildMushrooms();
     this._buildCabin();
 
     scene.add(this.group);
@@ -100,145 +125,294 @@ export class Props {
     return geom;
   }
 
-  _buildPineTree(scale, rng, biome = null) {
-    const treeGroup = new THREE.Group();
-    const matParts = [];
+  _buildProceduralTrail() {
+    const c = this.cabinSpot;
+    const probeW = this._cabinLocalToWorld(0, 0, 5.4);
+    const frontTerrainY = this.terrain.getHeight(probeW.x, probeW.z);
+    const stairDrop = Math.max(0.32, c.floorY - frontTerrainY);
+    const stairCount = Math.max(2, Math.ceil(stairDrop / 0.21));
+    const stairEndZ = 4.44 + stairCount * 0.42;
+
+    const cabinExit = this._cabinLocalToWorld(0, 0, stairEndZ + 0.55);
+    const cabinMid = this._cabinLocalToWorld(0.45, 0, stairEndZ + 7.2);
+    const cabinTurn = {
+      x: THREE.MathUtils.lerp(cabinMid.x, CAMPFIRE_POS.x, 0.48) - 2.5,
+      z: THREE.MathUtils.lerp(cabinMid.z, CAMPFIRE_POS.z, 0.52) + 4.2,
+    };
+
+    const routes = [
+      {
+        halfWidth: 1.15,
+        fadeWidth: 1.45,
+        pts: sampleCatmullRom2D(
+          [
+            { x: cabinExit.x, z: cabinExit.z },
+            { x: cabinMid.x, z: cabinMid.z },
+            cabinTurn,
+            { x: 10.5, z: -15.6 },
+            { x: CAMPFIRE_POS.x, z: CAMPFIRE_POS.z },
+          ],
+          10
+        ),
+      },
+      {
+        halfWidth: 1.25,
+        fadeWidth: 1.5,
+        pts: sampleCatmullRom2D(
+          [
+            { x: CAMPFIRE_POS.x, z: CAMPFIRE_POS.z },
+            { x: 0.45, z: -20.2 },
+            { x: ARCH_POS.x, z: ARCH_POS.z },
+            { x: -0.6, z: -31.8 },
+          ],
+          8
+        ),
+      },
+      {
+        halfWidth: 1.0,
+        fadeWidth: 1.35,
+        pts: sampleCatmullRom2D(
+          [
+            { x: 0, z: 0.8 },
+            { x: -0.9, z: -5.2 },
+            { x: -0.5, z: -10.5 },
+            { x: CAMPFIRE_POS.x, z: CAMPFIRE_POS.z },
+          ],
+          8
+        ),
+      },
+    ];
+
+    const segments = [];
+    for (const r of routes) {
+      for (let i = 0; i < r.pts.length - 1; i++) {
+        segments.push({
+          ax: r.pts[i].x,
+          az: r.pts[i].z,
+          bx: r.pts[i + 1].x,
+          bz: r.pts[i + 1].z,
+          halfWidth: r.halfWidth,
+          fadeWidth: r.fadeWidth,
+        });
+      }
+    }
+
+    const clearings = [
+      { x: CAMPFIRE_POS.x, z: CAMPFIRE_POS.z, radius: 2.35, fadeWidth: 1.8 },
+      { x: ARCH_POS.x, z: ARCH_POS.z, radius: 2.3, fadeWidth: 1.6 },
+      { x: cabinExit.x, z: cabinExit.z, radius: 1.6, fadeWidth: 1.4 },
+    ];
+
+    this.terrain.applyTrailData?.(segments, clearings);
+  }
+
+  _buildPineTemplate(variantSeed) {
+    const rng = createSeededRandom(variantSeed);
+    const trunkParts = [];
+    const crownParts = [];
+    const lowParts = [];
     const matrix = new THREE.Matrix4();
     const quat = new THREE.Quaternion();
     const euler = new THREE.Euler();
     const pos = new THREE.Vector3();
     const scl = new THREE.Vector3(1, 1, 1);
 
-    const trunkH = 2.6 * scale;
-    const trunkGeom = new THREE.CylinderGeometry(0.16 * scale, 0.34 * scale, trunkH + 0.9, 7);
+    const trunkH = 2.6;
+    const trunkGeom = new THREE.CylinderGeometry(0.16, 0.34, trunkH + 0.9, 7);
     pos.set(0, trunkH * 0.5 - 0.45, 0);
     quat.identity();
     matrix.compose(pos, quat, scl);
-    const trunkTone = new THREE.Color(0x61412a).offsetHSL((rng() - 0.5) * 0.02, 0, (rng() - 0.5) * 0.05);
-    matParts.push({ geometry: trunkGeom, matrix: matrix.clone(), color: trunkTone });
+    trunkParts.push({ geometry: trunkGeom, matrix: matrix.clone(), color: new THREE.Color(0x61412a) });
     trunkGeom.dispose();
 
     const tiers = 4 + (rng() > 0.45 ? 1 : 0);
-    const baseHueShift = (rng() - 0.5) * 0.035;
     let currentY = trunkH * 0.72;
-
     for (let t = 0; t < tiers; t++) {
       const progress = t / (tiers - 1);
-      const r = (2.25 - progress * 1.38) * scale * (0.94 + rng() * 0.14);
-      const h = (2.5 - progress * 0.45) * scale * (0.9 + rng() * 0.2);
+      const r = (2.25 - progress * 1.38) * (0.94 + rng() * 0.14);
+      const h = (2.5 - progress * 0.45) * (0.9 + rng() * 0.2);
 
       const coneGeom = this._buildFlutedCone(r, h, 8 + (t % 2), rng);
       euler.set((rng() - 0.5) * 0.11, rng() * Math.PI * 2, (rng() - 0.5) * 0.11);
       quat.setFromEuler(euler);
-      pos.set(
-        (rng() - 0.5) * 0.18 * scale,
-        currentY + h * 0.36,
-        (rng() - 0.5) * 0.18 * scale
-      );
+      pos.set((rng() - 0.5) * 0.18, currentY + h * 0.36, (rng() - 0.5) * 0.18);
       matrix.compose(pos, quat, scl);
 
-      let pLow = 0x1b5e31;
-      let pHigh = 0x3a8d41;
-      if (biome?.id === 'alpine') {
-        pLow = 0x1d4d42;
-        pHigh = 0x46796d;
-      } else if (biome?.id === 'autumn') {
-        pLow = 0x3d5c2b;
-        pHigh = 0x6f8636;
-      }
-      const tierColor = new THREE.Color(pLow).lerp(new THREE.Color(pHigh), progress);
-      tierColor.offsetHSL(baseHueShift + (rng() - 0.5) * 0.015, (rng() - 0.5) * 0.06, (rng() - 0.5) * 0.05);
-
-      matParts.push({ geometry: coneGeom, matrix: matrix.clone(), color: tierColor });
+      const shade = 0.58 + progress * 0.42;
+      crownParts.push({
+        geometry: coneGeom,
+        matrix: matrix.clone(),
+        color: new THREE.Color(shade, shade, shade),
+      });
       coneGeom.dispose();
-
       currentY += h * 0.44;
     }
 
-    const merged = mergeColoredGeometries(matParts);
-    const material = new THREE.MeshStandardMaterial({
-      vertexColors: true,
-      roughness: 0.9,
-      flatShading: true,
+    const lowTrunk = new THREE.CylinderGeometry(0.16, 0.32, 3.0, 5);
+    lowParts.push({
+      geometry: lowTrunk,
+      matrix: new THREE.Matrix4().makeTranslation(0, 1.0, 0),
+      color: new THREE.Color(0x563924),
     });
-    const mesh = new THREE.Mesh(merged, material);
-    mesh.castShadow = true;
-    mesh.receiveShadow = true;
-    treeGroup.add(mesh);
+    lowTrunk.dispose();
 
-    return { group: treeGroup, trunkRadius: 0.32 * scale, height: currentY + 1.4 * scale };
+    const lowCone1 = new THREE.ConeGeometry(2.1, 4.2, 6, 1);
+    lowParts.push({
+      geometry: lowCone1,
+      matrix: new THREE.Matrix4().makeTranslation(0, 3.7, 0),
+      color: new THREE.Color(0x216236),
+    });
+    lowCone1.dispose();
+
+    const lowCone2 = new THREE.ConeGeometry(1.38, 3.8, 6, 1);
+    lowParts.push({
+      geometry: lowCone2,
+      matrix: new THREE.Matrix4().makeTranslation(0, 5.9, 0),
+      color: new THREE.Color(0x378542),
+    });
+    lowCone2.dispose();
+
+    return {
+      trunkGeo: mergeColoredGeometries(trunkParts),
+      crownGeo: mergeColoredGeometries(crownParts),
+      lowGeo: mergeColoredGeometries(lowParts),
+      height: currentY + 1.4,
+    };
   }
 
-  _buildOakTree(scale, rng, biome = null) {
-    const treeGroup = new THREE.Group();
-    const parts = [];
+  _buildOakTemplate(variantSeed) {
+    const rng = createSeededRandom(variantSeed);
+    const trunkParts = [];
+    const crownParts = [];
+    const lowParts = [];
     const matrix = new THREE.Matrix4();
     const quat = new THREE.Quaternion();
     const pos = new THREE.Vector3();
     const scl = new THREE.Vector3();
 
-    const trunkH = 2.9 * scale;
-    const trunkGeom = new THREE.CylinderGeometry(0.24 * scale, 0.44 * scale, trunkH + 1.0, 8);
+    const trunkH = 2.9;
+    const trunkGeom = new THREE.CylinderGeometry(0.24, 0.44, trunkH + 1.0, 8);
     pos.set(0, trunkH * 0.5 - 0.5, 0);
     quat.identity();
     scl.set(1, 1, 1);
     matrix.compose(pos, quat, scl);
-    const bark = new THREE.Color(0x6b472d).offsetHSL((rng() - 0.5) * 0.02, 0, (rng() - 0.5) * 0.05);
-    parts.push({ geometry: trunkGeom, matrix: matrix.clone(), color: bark });
+    trunkParts.push({ geometry: trunkGeom, matrix: matrix.clone(), color: new THREE.Color(0x6b472d) });
     trunkGeom.dispose();
 
-    const crownCenterY = trunkH + 0.55 * scale;
+    const crownCenterY = trunkH + 0.55;
     const lobeCount = 5;
-    const lobeGeom = new THREE.IcosahedronGeometry(1, 2);
-    const baseHueShift = (rng() - 0.5) * 0.03;
-
-    let oakLow = 0x3a9432;
-    let oakHigh = 0x6dc245;
-    if (biome?.id === 'autumn') {
-      const autumnPalettes = [
-        [0xb45309, 0xf59e0b],
-        [0x9a3412, 0xea580c],
-        [0x854d0e, 0xeab308],
-      ];
-      [oakLow, oakHigh] = autumnPalettes[Math.floor(rng() * autumnPalettes.length)];
-    } else if (biome?.id === 'forest') {
-      oakLow = 0x22622a;
-      oakHigh = 0x45943c;
-    }
+    const lobeGeom = new THREE.IcosahedronGeometry(1, 1);
 
     for (let i = 0; i < lobeCount; i++) {
       const isMain = i === 0;
       const angle = (i / (lobeCount - 1)) * Math.PI * 2 + rng() * 0.5;
-      const spread = isMain ? 0 : (1.15 + rng() * 0.55) * scale;
-      const r = (isMain ? 1.95 : 1.15 + rng() * 0.48) * scale;
+      const spread = isMain ? 0 : 1.15 + rng() * 0.55;
+      const r = isMain ? 1.95 : 1.15 + rng() * 0.48;
 
       pos.set(
         Math.cos(angle) * spread,
-        crownCenterY + (isMain ? 0.55 : (rng() - 0.35) * 0.75) * scale,
+        crownCenterY + (isMain ? 0.55 : (rng() - 0.35) * 0.75),
         Math.sin(angle) * spread
       );
       quat.setFromEuler(new THREE.Euler(rng() * 0.4, rng() * Math.PI * 2, rng() * 0.4));
       scl.set(r * 1.12, r * 0.86, r * 1.08);
       matrix.compose(pos, quat, scl);
 
-      const leafColor = new THREE.Color(oakLow).lerp(new THREE.Color(oakHigh), isMain ? 0.75 : rng() * 0.8);
-      leafColor.offsetHSL(baseHueShift, 0, (rng() - 0.5) * 0.04);
-      parts.push({ geometry: lobeGeom, matrix: matrix.clone(), color: leafColor });
+      const shade = isMain ? 0.98 : 0.66 + rng() * 0.28;
+      crownParts.push({
+        geometry: lobeGeom,
+        matrix: matrix.clone(),
+        color: new THREE.Color(shade, shade, shade),
+      });
     }
     lobeGeom.dispose();
 
-    const merged = mergeColoredGeometries(parts);
-    const material = new THREE.MeshStandardMaterial({
-      vertexColors: true,
-      roughness: 0.86,
-      flatShading: false,
+    const lowTrunk = new THREE.CylinderGeometry(0.24, 0.42, 3.2, 5);
+    lowParts.push({
+      geometry: lowTrunk,
+      matrix: new THREE.Matrix4().makeTranslation(0, 1.1, 0),
+      color: new THREE.Color(0x614029),
     });
-    const mesh = new THREE.Mesh(merged, material);
-    mesh.castShadow = true;
-    mesh.receiveShadow = true;
-    treeGroup.add(mesh);
+    lowTrunk.dispose();
 
-    return { group: treeGroup, trunkRadius: 0.42 * scale, height: crownCenterY + 2.2 * scale };
+    const lowCrown = new THREE.IcosahedronGeometry(2.35, 0);
+    lowParts.push({
+      geometry: lowCrown,
+      matrix: new THREE.Matrix4().compose(
+        new THREE.Vector3(0, crownCenterY + 0.35, 0),
+        new THREE.Quaternion(),
+        new THREE.Vector3(1.12, 0.84, 1.08)
+      ),
+      color: new THREE.Color(0x4b9d3b),
+    });
+    lowCrown.dispose();
+
+    return {
+      trunkGeo: mergeColoredGeometries(trunkParts),
+      crownGeo: mergeColoredGeometries(crownParts),
+      lowGeo: mergeColoredGeometries(lowParts),
+      height: crownCenterY + 2.2,
+    };
+  }
+
+  _buildRockProxyAndTemplates() {
+    this._rockVariants = [];
+    for (let v = 0; v < 3; v++) {
+      const geom = new THREE.DodecahedronGeometry(1, 1);
+      const pos = geom.attributes.position;
+      for (let i = 0; i < pos.count; i++) {
+        const vx = pos.getX(i);
+        const vy = pos.getY(i);
+        const vz = pos.getZ(i);
+        const n = fbm(vx * 1.9 + v * 4.3, vz * 1.9 - v * 2.7, 2, 2.0, 0.5, this.settings.seed + 41 + v * 17);
+        const factor = 0.84 + n * 0.24;
+        const flatTop = vy > 0.45 ? 0.45 + (vy - 0.45) * 0.52 : vy;
+        pos.setXYZ(i, vx * factor, flatTop * factor, vz * factor);
+      }
+      geom.computeVertexNormals();
+      this._rockVariants.push(geom);
+    }
+
+    this._rockLowGeo = new THREE.DodecahedronGeometry(1, 0);
+    this._rockLowGeo.scale(1.0, 0.78, 1.0);
+    this._rockLowGeo.computeVertexNormals();
+
+    this._rockProxy = new THREE.Mesh(this._rockVariants[0], new THREE.MeshBasicMaterial());
+  }
+
+  _chunkKey(x, z) {
+    const size = 116;
+    const cx = Math.max(-1, Math.min(1, Math.round(x / size)));
+    const cz = Math.max(-1, Math.min(1, Math.round(z / size)));
+    return `${cx},${cz}`;
+  }
+
+  _getOrCreateChunk(chunkMap, key) {
+    let ch = chunkMap.get(key);
+    if (!ch) {
+      const [cx, cz] = key.split(',').map(Number);
+      ch = {
+        key,
+        centerX: cx * 116,
+        centerZ: cz * 116,
+        pines: [[], []],
+        oaks: [],
+        rocks: [[], [], []],
+      };
+      chunkMap.set(key, ch);
+    }
+    return ch;
+  }
+
+  _isInLandmarkQuietZone(x, z, extra = 0) {
+    if (Math.hypot(x, z) < 6.0 + extra) return true;
+    if (Math.hypot(x - CAMPFIRE_POS.x, z - CAMPFIRE_POS.z) < 5.6 + extra) return true;
+    if (Math.hypot(x - ARCH_POS.x, z - ARCH_POS.z) < 6.2 + extra) return true;
+    if (Math.hypot(x - DUMMY_POS.x, z - DUMMY_POS.z) < 3.0 + extra) return true;
+    if (this._isNearCabinArea(x, z, 10.6 + extra, 4.6 + extra * 0.5)) return true;
+    const trailW = this.terrain.getTrailFactor ? this.terrain.getTrailFactor(x, z) : 0;
+    if (trailW > 0.08) return true;
+    return false;
   }
 
   _buildTrees() {
@@ -247,10 +421,19 @@ export class Props {
     const snowLimit = this.settings.terrain.snowHeight - 7;
     const normal = new THREE.Vector3();
 
+    const pineTemplates = [
+      this._buildPineTemplate(this.settings.seed + 1103),
+      this._buildPineTemplate(this.settings.seed + 2207),
+    ];
+    const oakTemplate = this._buildOakTemplate(this.settings.seed + 3313);
+
+    const chunkMap = new Map();
+    const dummy = new THREE.Object3D();
+
     const tryPlaceTree = (isPine) => {
-      for (let attempt = 0; attempt < 30; attempt++) {
+      for (let attempt = 0; attempt < 32; attempt++) {
         const angle = rng() * Math.PI * 2;
-        const r = 14 + Math.pow(rng(), 0.75) * 142;
+        const r = 13 + Math.pow(rng(), 0.74) * 146;
         const x = Math.cos(angle) * r;
         const z = Math.sin(angle) * r;
         const y = this.terrain.getHeight(x, z);
@@ -259,7 +442,7 @@ export class Props {
         this.terrain.getNormal(x, z, normal);
         if (normal.y < 0.76) continue;
 
-        if (this._isNearCabinArea(x, z, 10.6, 4.6)) continue;
+        if (this._isInLandmarkQuietZone(x, z, isPine ? 1.8 : 2.1)) continue;
 
         const biome = this.terrain.getBiome ? this.terrain.getBiome(x, z, y) : null;
         if (!isPine && biome?.id === 'alpine' && rng() < 0.8) continue;
@@ -270,7 +453,7 @@ export class Props {
 
         let tooClose = false;
         for (const t of this.trees) {
-          if (Math.hypot(x - t.x, z - t.z) < (isPine ? 5.2 : 6.4)) {
+          if (Math.hypot(x - t.x, z - t.z) < (isPine ? 5.1 : 6.3)) {
             tooClose = true;
             break;
           }
@@ -278,74 +461,138 @@ export class Props {
         if (tooClose) continue;
 
         const scale = isPine ? 0.9 + rng() * 0.7 : 0.85 + rng() * 0.55;
-        const built = isPine
-          ? this._buildPineTree(scale, rng, biome)
-          : this._buildOakTree(scale, rng, biome);
-        built.group.position.set(x, y, z);
-        built.group.rotation.y = rng() * Math.PI * 2;
-        this.group.add(built.group);
+        const rotY = rng() * Math.PI * 2;
+        const variantIdx = isPine ? Math.floor(rng() * pineTemplates.length) : 0;
+        const tpl = isPine ? pineTemplates[variantIdx] : oakTemplate;
 
-        this.trees.push({
-          group: built.group,
+        const ch = this._getOrCreateChunk(chunkMap, this._chunkKey(x, z));
+        dummy.position.set(x - ch.centerX, y, z - ch.centerZ);
+        dummy.rotation.set(0, rotY, 0);
+        dummy.scale.setScalar(scale);
+        dummy.updateMatrix();
+
+        const crownColor = new THREE.Color();
+        if (isPine) {
+          const base = biome?.id === 'alpine' ? 0x3b7667 : biome?.id === 'autumn' ? 0x627c32 : 0x2f873d;
+          crownColor.setHex(base).offsetHSL((rng() - 0.5) * 0.03, (rng() - 0.5) * 0.06, (rng() - 0.5) * 0.06);
+        } else {
+          if (biome?.id === 'autumn') {
+            const pals = [0xd97706, 0xc2410c, 0xca8a04];
+            crownColor.setHex(pals[Math.floor(rng() * pals.length)]);
+          } else if (biome?.id === 'forest') {
+            crownColor.setHex(0x3a8436);
+          } else {
+            crownColor.setHex(0x5bb83f);
+          }
+          crownColor.offsetHSL((rng() - 0.5) * 0.03, (rng() - 0.5) * 0.05, (rng() - 0.5) * 0.05);
+        }
+        const trunkTint = new THREE.Color(0xffffff).offsetHSL((rng() - 0.5) * 0.02, 0, (rng() - 0.5) * 0.12);
+
+        const rec = {
           x,
           z,
           baseY: y,
-          topY: y + built.height,
-          trunkRadius: built.trunkRadius,
-        });
+          topY: y + tpl.height * scale,
+          trunkRadius: (isPine ? 0.32 : 0.42) * scale,
+          slots: [],
+        };
+
+        const item = { matrix: dummy.matrix.clone(), crownColor, trunkTint, rec };
+        if (isPine) ch.pines[variantIdx].push(item);
+        else ch.oaks.push(item);
+
+        this.trees.push(rec);
         break;
       }
     };
 
     for (let i = 0; i < pineCount; i++) tryPlaceTree(true);
     for (let i = 0; i < oakCount; i++) tryPlaceTree(false);
-  }
 
-  clearArea(x, z, radius) {
-    const r2 = radius * radius;
-    const disposeObj = (obj) => {
-      if (!obj) return;
-      obj.traverse((child) => {
-        if (child.geometry) child.geometry.dispose();
-        if (child.material) {
-          if (Array.isArray(child.material)) child.material.forEach((m) => m.dispose());
-          else child.material.dispose();
+    const trunkMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.92, flatShading: true });
+    const pineCrownMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.88, flatShading: true });
+    const oakCrownMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.86, flatShading: false });
+    const lowMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.94, flatShading: true });
+
+    for (const ch of chunkMap.values()) {
+      const lod = new THREE.LOD();
+      lod.position.set(ch.centerX, 0, ch.centerZ);
+      const nearGroup = new THREE.Group();
+      const farGroup = new THREE.Group();
+
+      pineTemplates.forEach((tpl, vi) => {
+        const items = ch.pines[vi];
+        if (items.length === 0) return;
+
+        const trunks = new THREE.InstancedMesh(tpl.trunkGeo, trunkMat, items.length);
+        const crowns = new THREE.InstancedMesh(tpl.crownGeo, pineCrownMat, items.length);
+        const lows = new THREE.InstancedMesh(tpl.lowGeo, lowMat, items.length);
+
+        for (let i = 0; i < items.length; i++) {
+          const it = items[i];
+          trunks.setMatrixAt(i, it.matrix);
+          trunks.setColorAt(i, it.trunkTint);
+          crowns.setMatrixAt(i, it.matrix);
+          crowns.setColorAt(i, it.crownColor);
+          lows.setMatrixAt(i, it.matrix);
+          it.rec.slots.push(
+            { mesh: trunks, index: i },
+            { mesh: crowns, index: i },
+            { mesh: lows, index: i }
+          );
         }
+        trunks.castShadow = trunks.receiveShadow = true;
+        crowns.castShadow = crowns.receiveShadow = true;
+        lows.castShadow = false;
+        lows.receiveShadow = true;
+        trunks.computeBoundingSphere();
+        crowns.computeBoundingSphere();
+        lows.computeBoundingSphere();
+        nearGroup.add(trunks, crowns);
+        farGroup.add(lows);
       });
-    };
 
-    for (let i = this.trees.length - 1; i >= 0; i--) {
-      const t = this.trees[i];
-      const dx = t.x - x;
-      const dz = t.z - z;
-      if (dx * dx + dz * dz < r2) {
-        if (t.group) {
-          this.group.remove(t.group);
-          disposeObj(t.group);
-        }
-        this.trees.splice(i, 1);
-      }
-    }
+      if (ch.oaks.length > 0) {
+        const items = ch.oaks;
+        const trunks = new THREE.InstancedMesh(oakTemplate.trunkGeo, trunkMat, items.length);
+        const crowns = new THREE.InstancedMesh(oakTemplate.crownGeo, oakCrownMat, items.length);
+        const lows = new THREE.InstancedMesh(oakTemplate.lowGeo, lowMat, items.length);
 
-    for (let i = this.rocks.length - 1; i >= 0; i--) {
-      const rk = this.rocks[i];
-      const dx = rk.x - x;
-      const dz = rk.z - z;
-      const limit = radius + (rk.approxRadius ?? 0) * 0.5;
-      if (dx * dx + dz * dz < limit * limit) {
-        if (rk.mesh) {
-          this.group.remove(rk.mesh);
-          disposeObj(rk.mesh);
+        for (let i = 0; i < items.length; i++) {
+          const it = items[i];
+          trunks.setMatrixAt(i, it.matrix);
+          trunks.setColorAt(i, it.trunkTint);
+          crowns.setMatrixAt(i, it.matrix);
+          crowns.setColorAt(i, it.crownColor);
+          lows.setMatrixAt(i, it.matrix);
+          it.rec.slots.push(
+            { mesh: trunks, index: i },
+            { mesh: crowns, index: i },
+            { mesh: lows, index: i }
+          );
         }
-        this.rocks.splice(i, 1);
+        trunks.castShadow = trunks.receiveShadow = true;
+        crowns.castShadow = crowns.receiveShadow = true;
+        lows.castShadow = false;
+        lows.receiveShadow = true;
+        trunks.computeBoundingSphere();
+        crowns.computeBoundingSphere();
+        lows.computeBoundingSphere();
+        nearGroup.add(trunks, crowns);
+        farGroup.add(lows);
       }
+
+      lod.addLevel(nearGroup, 0);
+      lod.addLevel(farGroup, 155);
+      this.group.add(lod);
     }
   }
 
   _buildRocks() {
     const { rockCount } = this.settings.props;
     const rng = createSeededRandom(this.settings.seed + 909);
-    const normal = new THREE.Vector3();
+    const chunkMap = new Map();
+    const dummy = new THREE.Object3D();
 
     for (let i = 0; i < rockCount; i++) {
       let x = 0;
@@ -353,13 +600,18 @@ export class Props {
       let y = 0;
       let found = false;
 
-      for (let attempt = 0; attempt < 25; attempt++) {
+      for (let attempt = 0; attempt < 28; attempt++) {
         const angle = rng() * Math.PI * 2;
         const r = 8 + Math.pow(rng(), 0.7) * 155;
         x = Math.cos(angle) * r;
         z = Math.sin(angle) * r;
         y = this.terrain.getHeight(x, z);
-        if (this._isNearCabinArea(x, z, 9.2, 3.1)) continue;
+
+        if (this._isNearCabinArea(x, z, 9.6, 3.6)) continue;
+        if (Math.hypot(x - CAMPFIRE_POS.x, z - CAMPFIRE_POS.z) < 5.0) continue;
+        if (Math.hypot(x - ARCH_POS.x, z - ARCH_POS.z) < 6.4) continue;
+        if (Math.hypot(x - DUMMY_POS.x, z - DUMMY_POS.z) < 2.6) continue;
+        if ((this.terrain.getTrailFactor?.(x, z) ?? 0) > 0.12) continue;
 
         let tooClose = false;
         for (const t of this.trees) {
@@ -375,57 +627,99 @@ export class Props {
       }
       if (!found) continue;
 
-      this.terrain.getNormal(x, z, normal);
-      const geom = new THREE.DodecahedronGeometry(1, 1);
-      const pos = geom.attributes.position;
+      const variantIdx = Math.floor(rng() * this._rockVariants.length);
+      const isBig = rng() > 0.72;
+      const sx = isBig ? 1.85 + rng() * 1.5 : 0.75 + rng() * 1.05;
+      const sy = isBig ? 1.05 + rng() * 0.95 : 0.45 + rng() * 0.65;
+      const sz = isBig ? 1.65 + rng() * 1.45 : 0.7 + rng() * 1.0;
 
-      for (let v = 0; v < pos.count; v++) {
-        const vx = pos.getX(v);
-        const vy = pos.getY(v);
-        const vz = pos.getZ(v);
-        const n = fbm(vx * 1.9 + i * 3.1, vz * 1.9 - i * 1.7, 2, 2.0, 0.5, this.settings.seed + 41);
-        const factor = 0.84 + n * 0.24;
-        const flatTop = vy > 0.45 ? 0.45 + (vy - 0.45) * 0.52 : vy;
-        pos.setXYZ(v, vx * factor, flatTop * factor, vz * factor);
-      }
-      geom.computeVertexNormals();
+      const rot = new THREE.Euler((rng() - 0.5) * 0.22, rng() * Math.PI * 2, (rng() - 0.5) * 0.22);
+      const pos = new THREE.Vector3(x, y + sy * 0.18, z);
+      const scale = new THREE.Vector3(sx, sy, sz);
+
+      this._rockProxy.geometry = this._rockVariants[variantIdx];
+      this._rockProxy.position.copy(pos);
+      this._rockProxy.rotation.copy(rot);
+      this._rockProxy.scale.copy(scale);
+      this._rockProxy.updateMatrixWorld(true);
+      this._tempBox.setFromObject(this._rockProxy);
+      this._tempBox.getSize(this._tempSize);
+
+      const ch = this._getOrCreateChunk(chunkMap, this._chunkKey(x, z));
+      dummy.position.set(pos.x - ch.centerX, pos.y, pos.z - ch.centerZ);
+      dummy.rotation.copy(rot);
+      dummy.scale.copy(scale);
+      dummy.updateMatrix();
 
       const rockColor = new THREE.Color(0x6e7880).offsetHSL(
         (rng() - 0.5) * 0.02,
         (rng() - 0.5) * 0.04,
         (rng() - 0.5) * 0.1
       );
-      const mat = new THREE.MeshStandardMaterial({
-        color: rockColor,
-        roughness: 0.92,
-        flatShading: true,
-      });
 
-      const isBig = rng() > 0.72;
-      const sx = (isBig ? 1.85 + rng() * 1.5 : 0.75 + rng() * 1.05);
-      const sy = (isBig ? 1.05 + rng() * 0.95 : 0.45 + rng() * 0.65);
-      const sz = (isBig ? 1.65 + rng() * 1.45 : 0.7 + rng() * 1.0);
-
-      const mesh = new THREE.Mesh(geom, mat);
-      mesh.scale.set(sx, sy, sz);
-      mesh.rotation.set((rng() - 0.5) * 0.22, rng() * Math.PI * 2, (rng() - 0.5) * 0.22);
-      mesh.position.set(x, y + sy * 0.18, z);
-      mesh.castShadow = true;
-      mesh.receiveShadow = true;
-      mesh.updateMatrixWorld(true);
-
-      this._tempBox.setFromObject(mesh);
-      this._tempBox.getSize(this._tempSize);
-
-      this.group.add(mesh);
-      this.rocks.push({
+      const rec = {
         id: i,
-        mesh,
+        variantIdx,
+        pos,
+        rot,
+        scale,
         x,
         z,
         topY: this._tempBox.max.y,
         approxRadius: Math.hypot(this._tempSize.x * 0.5, this._tempSize.z * 0.5),
+        slots: [],
+      };
+      ch.rocks[variantIdx].push({ matrix: dummy.matrix.clone(), color: rockColor, rec });
+      this.rocks.push(rec);
+    }
+
+    const rockMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: this.terrain.rockTexture || null,
+      roughness: 0.92,
+      flatShading: true,
+    });
+
+    for (const ch of chunkMap.values()) {
+      const lod = new THREE.LOD();
+      lod.position.set(ch.centerX, 0, ch.centerZ);
+      const nearGroup = new THREE.Group();
+      const farGroup = new THREE.Group();
+
+      const allFar = [];
+      ch.rocks.forEach((items, vi) => {
+        if (items.length === 0) return;
+        const inst = new THREE.InstancedMesh(this._rockVariants[vi], rockMat, items.length);
+        for (let i = 0; i < items.length; i++) {
+          const it = items[i];
+          inst.setMatrixAt(i, it.matrix);
+          inst.setColorAt(i, it.color);
+          it.rec.slots.push({ mesh: inst, index: i });
+          allFar.push(it);
+        }
+        inst.castShadow = true;
+        inst.receiveShadow = true;
+        inst.computeBoundingSphere();
+        nearGroup.add(inst);
       });
+
+      if (allFar.length > 0) {
+        const lowInst = new THREE.InstancedMesh(this._rockLowGeo, rockMat, allFar.length);
+        for (let i = 0; i < allFar.length; i++) {
+          const it = allFar[i];
+          lowInst.setMatrixAt(i, it.matrix);
+          lowInst.setColorAt(i, it.color);
+          it.rec.slots.push({ mesh: lowInst, index: i });
+        }
+        lowInst.castShadow = false;
+        lowInst.receiveShadow = true;
+        lowInst.computeBoundingSphere();
+        farGroup.add(lowInst);
+      }
+
+      lod.addLevel(nearGroup, 0);
+      lod.addLevel(farGroup, 165);
+      this.group.add(lod);
     }
   }
 
@@ -451,10 +745,7 @@ export class Props {
     }
     leafGeo.dispose();
     const stemGeometry = mergeColoredGeometries(greenParts);
-    const stemMaterial = new THREE.MeshStandardMaterial({
-      vertexColors: true,
-      roughness: 0.85,
-    });
+    const stemMaterial = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85 });
 
     const petalParts = [];
     const singlePetal = new THREE.SphereGeometry(0.11, 6, 5);
@@ -480,10 +771,7 @@ export class Props {
     const centerGeometry = new THREE.SphereGeometry(0.064, 6, 5);
     centerGeometry.scale(1.0, 0.68, 1.0);
     centerGeometry.translate(0, 0.41, 0);
-    const centerMaterial = new THREE.MeshStandardMaterial({
-      color: 0xffd24a,
-      roughness: 0.55,
-    });
+    const centerMaterial = new THREE.MeshStandardMaterial({ color: 0xffd24a, roughness: 0.55 });
 
     const transforms = [];
     const flowerColors = [];
@@ -494,7 +782,9 @@ export class Props {
     const alignQuat = new THREE.Quaternion();
     const tiltQuat = new THREE.Quaternion();
 
-    while (transforms.length < flowerCount) {
+    let attempts = 0;
+    while (transforms.length < flowerCount && attempts < flowerCount * 8) {
+      attempts++;
       const angle = rng() * Math.PI * 2;
       const r = 3.5 + Math.pow(rng(), 0.78) * 108;
       const cx = Math.cos(angle) * r;
@@ -520,6 +810,8 @@ export class Props {
         this.terrain.getNormal(x, z, normal);
         if (normal.y < 0.82) continue;
         if (this.isInsideCabinClearZone(x, z, 0.45)) continue;
+        if (Math.hypot(x - CAMPFIRE_POS.x, z - CAMPFIRE_POS.z) < 3.8 && rng() < 0.78) continue;
+        if (Math.hypot(x - ARCH_POS.x, z - ARCH_POS.z) < 4.5 && rng() < 0.72) continue;
 
         const scale = 0.9 + rng() * 0.46;
         dummy.position.set(x, y - 0.035, z);
@@ -529,8 +821,10 @@ export class Props {
         dummy.scale.setScalar(scale);
         dummy.updateMatrix();
 
+        const idx = transforms.length;
         transforms.push(dummy.matrix.clone());
         flowerColors.push(baseColor.clone().offsetHSL((rng() - 0.5) * 0.025, (rng() - 0.5) * 0.06, (rng() - 0.5) * 0.06));
+        this._flowerEntries.push({ x, z, index: idx });
       }
     }
 
@@ -547,7 +841,231 @@ export class Props {
 
     stems.receiveShadow = true;
     petals.receiveShadow = true;
+    stems.computeBoundingSphere();
+    petals.computeBoundingSphere();
+    centers.computeBoundingSphere();
+    this._flowerMeshes = [stems, petals, centers];
     this.group.add(stems, petals, centers);
+  }
+
+  _buildMushrooms() {
+    const mushroomCount = this.settings.props.mushroomCount ?? 220;
+    if (mushroomCount <= 0) return;
+
+    const rng = createSeededRandom(this.settings.seed + 4447);
+    const snowLimit = this.settings.terrain.snowHeight - 10;
+
+    const stemGeo = new THREE.CylinderGeometry(0.05, 0.075, 0.26, 6);
+    stemGeo.translate(0, 0.12, 0);
+    const stemMat = new THREE.MeshStandardMaterial({ color: 0xf2e7cf, roughness: 0.88, flatShading: true });
+
+    const capGeo = new THREE.SphereGeometry(0.18, 7, 5, 0, Math.PI * 2, 0, Math.PI * 0.56);
+    capGeo.scale(1.0, 0.72, 1.0);
+    capGeo.translate(0, 0.21, 0);
+    const capMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.72, flatShading: true });
+
+    const dotParts = [];
+    const dotGeo = new THREE.SphereGeometry(0.028, 5, 4);
+    const dotPositions = [
+      [0.0, 0.30, 0.0],
+      [0.095, 0.275, 0.04],
+      [-0.085, 0.27, 0.06],
+      [-0.04, 0.268, -0.095],
+      [0.07, 0.258, -0.075],
+    ];
+    for (const [dx, dy, dz] of dotPositions) {
+      dotParts.push({
+        geometry: dotGeo,
+        matrix: new THREE.Matrix4().makeTranslation(dx, dy, dz),
+        color: new THREE.Color(0xfbf6e8),
+      });
+    }
+    dotGeo.dispose();
+    const spotsGeo = mergeColoredGeometries(dotParts);
+    const spotsMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.75 });
+
+    const transforms = [];
+    const capColors = [];
+    const spotMatrices = [];
+    const spotOwnerIndex = [];
+
+    const palette = [
+      { hex: 0xd94336, spotted: true },
+      { hex: 0xde6e35, spotted: true },
+      { hex: 0xdca53c, spotted: false },
+      { hex: 0xb98d62, spotted: false },
+    ];
+
+    const normal = new THREE.Vector3();
+    const dummy = new THREE.Object3D();
+    const alignQuat = new THREE.Quaternion();
+    const tiltQuat = new THREE.Quaternion();
+
+    const anchorCount = Math.max(1, this.trees.length + this.rocks.length);
+    let attempts = 0;
+
+    while (transforms.length < mushroomCount && attempts < mushroomCount * 8) {
+      attempts++;
+
+      let cx = 0;
+      let cz = 0;
+      if (rng() < 0.72 && anchorCount > 1) {
+        const useTree = rng() < 0.75 && this.trees.length > 0;
+        const anchor = useTree
+          ? this.trees[Math.floor(rng() * this.trees.length)]
+          : this.rocks[Math.floor(rng() * this.rocks.length)];
+        const a = rng() * Math.PI * 2;
+        const dist = (useTree ? 1.4 : 1.8) + rng() * 2.8;
+        cx = anchor.x + Math.cos(a) * dist;
+        cz = anchor.z + Math.sin(a) * dist;
+      } else {
+        const a = rng() * Math.PI * 2;
+        const r = 10 + Math.pow(rng(), 0.76) * 110;
+        cx = Math.cos(a) * r;
+        cz = Math.sin(a) * r;
+      }
+
+      const pal = palette[Math.floor(rng() * palette.length)];
+      const cluster = 2 + Math.floor(rng() * 3);
+
+      for (let m = 0; m < cluster && transforms.length < mushroomCount; m++) {
+        const a = rng() * Math.PI * 2;
+        const d = m === 0 ? 0 : 0.24 + rng() * 0.65;
+        const x = cx + Math.cos(a) * d;
+        const z = cz + Math.sin(a) * d;
+        const y = this.terrain.getHeight(x, z);
+
+        if (y > snowLimit) continue;
+        this.terrain.getNormal(x, z, normal);
+        if (normal.y < 0.8) continue;
+        if (this.isInsideCabinClearZone(x, z, 0.5)) continue;
+        if (Math.hypot(x - CAMPFIRE_POS.x, z - CAMPFIRE_POS.z) < 4.4) continue;
+        if (Math.hypot(x - ARCH_POS.x, z - ARCH_POS.z) < 4.8) continue;
+
+        const baseScale = m === 0 ? 0.92 + rng() * 0.48 : 0.55 + rng() * 0.36;
+        dummy.position.set(x, y - 0.025, z);
+        alignQuat.setFromUnitVectors(UP, normal);
+        tiltQuat.setFromEuler(new THREE.Euler((rng() - 0.5) * 0.26, rng() * Math.PI * 2, (rng() - 0.5) * 0.26));
+        dummy.quaternion.copy(alignQuat).multiply(tiltQuat);
+        dummy.scale.set(baseScale, baseScale * (0.88 + rng() * 0.34), baseScale);
+        dummy.updateMatrix();
+
+        const idx = transforms.length;
+        transforms.push(dummy.matrix.clone());
+        capColors.push(new THREE.Color(pal.hex).offsetHSL((rng() - 0.5) * 0.02, 0, (rng() - 0.5) * 0.06));
+
+        let spotIndex = -1;
+        if (pal.spotted) {
+          spotIndex = spotMatrices.length;
+          spotMatrices.push(dummy.matrix.clone());
+          spotOwnerIndex.push(idx);
+        }
+        this._mushroomEntries.push({ x, z, index: idx, spotIndex });
+      }
+    }
+
+    if (transforms.length === 0) return;
+
+    const stems = new THREE.InstancedMesh(stemGeo, stemMat, transforms.length);
+    const caps = new THREE.InstancedMesh(capGeo, capMat, transforms.length);
+    for (let i = 0; i < transforms.length; i++) {
+      stems.setMatrixAt(i, transforms[i]);
+      caps.setMatrixAt(i, transforms[i]);
+      caps.setColorAt(i, capColors[i]);
+    }
+    stems.receiveShadow = true;
+    caps.receiveShadow = true;
+    stems.computeBoundingSphere();
+    caps.computeBoundingSphere();
+    this.group.add(stems, caps);
+
+    const meshGroup = [stems, caps];
+    if (spotMatrices.length > 0) {
+      const spots = new THREE.InstancedMesh(spotsGeo, spotsMat, spotMatrices.length);
+      for (let i = 0; i < spotMatrices.length; i++) {
+        spots.setMatrixAt(i, spotMatrices[i]);
+      }
+      spots.receiveShadow = true;
+      spots.computeBoundingSphere();
+      this.group.add(spots);
+      meshGroup.push(spots);
+    }
+
+    this._mushroomMeshes = meshGroup;
+  }
+
+  clearArea(x, z, radius) {
+    const r2 = radius * radius;
+
+    for (let i = this.trees.length - 1; i >= 0; i--) {
+      const t = this.trees[i];
+      const dx = t.x - x;
+      const dz = t.z - z;
+      if (dx * dx + dz * dz < r2) {
+        if (t.slots) {
+          for (const sl of t.slots) {
+            sl.mesh.setMatrixAt(sl.index, ZERO_MATRIX);
+            sl.mesh.instanceMatrix.needsUpdate = true;
+          }
+        }
+        this.trees.splice(i, 1);
+      }
+    }
+
+    for (let i = this.rocks.length - 1; i >= 0; i--) {
+      const rk = this.rocks[i];
+      const dx = rk.x - x;
+      const dz = rk.z - z;
+      const limit = radius + (rk.approxRadius ?? 0) * 0.5;
+      if (dx * dx + dz * dz < limit * limit) {
+        if (rk.slots) {
+          for (const sl of rk.slots) {
+            sl.mesh.setMatrixAt(sl.index, ZERO_MATRIX);
+            sl.mesh.instanceMatrix.needsUpdate = true;
+          }
+        }
+        this.rocks.splice(i, 1);
+      }
+    }
+
+    if (this._flowerMeshes.length === 3) {
+      let dirty = false;
+      for (let i = this._flowerEntries.length - 1; i >= 0; i--) {
+        const f = this._flowerEntries[i];
+        const dx = f.x - x;
+        const dz = f.z - z;
+        if (dx * dx + dz * dz < r2) {
+          for (const fm of this._flowerMeshes) fm.setMatrixAt(f.index, ZERO_MATRIX);
+          this._flowerEntries.splice(i, 1);
+          dirty = true;
+        }
+      }
+      if (dirty) {
+        for (const fm of this._flowerMeshes) fm.instanceMatrix.needsUpdate = true;
+      }
+    }
+
+    if (this._mushroomMeshes.length >= 2) {
+      let dirty = false;
+      const spotMesh = this._mushroomMeshes[2] || null;
+      for (let i = this._mushroomEntries.length - 1; i >= 0; i--) {
+        const m = this._mushroomEntries[i];
+        const dx = m.x - x;
+        const dz = m.z - z;
+        if (dx * dx + dz * dz < r2) {
+          this._mushroomMeshes[0].setMatrixAt(m.index, ZERO_MATRIX);
+          this._mushroomMeshes[1].setMatrixAt(m.index, ZERO_MATRIX);
+          if (spotMesh && m.spotIndex >= 0) {
+            spotMesh.setMatrixAt(m.spotIndex, ZERO_MATRIX);
+          }
+          this._mushroomEntries.splice(i, 1);
+          dirty = true;
+        }
+      }
+      if (dirty) {
+        for (const mm of this._mushroomMeshes) mm.instanceMatrix.needsUpdate = true;
+      }
+    }
   }
 
   _worldToCabinLocal(x, z) {
@@ -635,7 +1153,6 @@ export class Props {
     const c = this.cabinSpot;
     if (Math.hypot(x - c.x, z - c.z) < radius) return true;
 
-    // Mantém livre o caminho de entrada voltado para o centro do campo
     const { lx, lz } = this._worldToCabinLocal(x, z);
     if (Math.abs(lx) < pathRadius && lz >= 0 && lz <= 16.5) return true;
     return false;
@@ -654,6 +1171,9 @@ export class Props {
     for (const p of this._postColliders) {
       if (Math.hypot(x - p.x, z - p.z) < p.r + 0.65 + pad) return true;
     }
+    const trailW = this.terrain.getTrailFactor ? this.terrain.getTrailFactor(x, z) : 0;
+    if (trailW > 0.34) return true;
+    if (Math.hypot(x - CAMPFIRE_POS.x, z - CAMPFIRE_POS.z) < 2.25 + pad * 0.5) return true;
     return false;
   }
 
@@ -706,9 +1226,7 @@ export class Props {
     const foundationH = Math.abs(baseBottom);
     const foundationCenterY = baseBottom * 0.5;
 
-    // 1. Fundação de pedra profunda (evita qualquer canto flutuando no declive)
     addBox(stoneParts, 5.56, foundationH, 4.78, 0x6f7378, 0, foundationCenterY - 0.06, 0);
-    // Rodapé de pedras salientes nos cantos e borda superior da fundação
     addBox(stoneParts, 5.72, 0.22, 4.94, 0x82878c, 0, -0.14, 0);
     for (const sx of [-1, 1]) {
       for (const sz of [-1, 1]) {
@@ -721,28 +1239,23 @@ export class Props {
         }
       }
     }
-    // Base de madeira sob o deck da varanda e pilares de pedra
     addBox(woodParts, 5.82, 0.16, 2.22, 0x4b2f1c, 0, -0.14, 3.36);
     for (const px of [-2.68, -1.06, 1.06, 2.68]) {
       addBox(stoneParts, 0.44, foundationH + 0.08, 0.44, addTone(0x7c8085, 0.07), px, foundationCenterY - 0.04, 4.24);
       addBox(stoneParts, 0.52, 0.16, 0.52, 0x90959a, px, -0.1, 4.24);
     }
 
-    // 2. Deck de tábuas da varanda frontal (z = 2.26 a 4.44)
     const plankCount = 13;
     for (let i = 0; i < plankCount; i++) {
       const pz = 2.34 + i * (2.06 / (plankCount - 1));
       addBox(woodParts, 5.86, 0.075, 0.145, addTone(0x855534, 0.07), 0, -0.038, pz);
     }
-    // Vigas laterais de acabamento do deck
     addBox(woodParts, 0.12, 0.18, 2.22, 0x5c381f, -2.92, -0.1, 3.36);
     addBox(woodParts, 0.12, 0.18, 2.22, 0x5c381f, 2.92, -0.1, 3.36);
     addBox(woodParts, 5.92, 0.14, 0.1, 0x5c381f, 0, -0.1, 4.45);
 
-    // 3. Núcleo interno escuro (calafetação entre troncos)
     addBox(woodParts, 5.06, 2.86, 4.26, 0x2f1e13, 0, 1.43, 0);
 
-    // 4. Paredes de troncos empilhados com pontas encaixadas nos cantos
     const logRadius = 0.142;
     const logCourses = 10;
     const logSpacing = 0.27;
@@ -750,17 +1263,14 @@ export class Props {
       const ly = 0.14 + i * logSpacing;
       const cFB = addTone(i % 2 === 0 ? 0x7b4a28 : 0x714223, 0.06);
       const cLR = addTone(i % 2 === 0 ? 0x744425 : 0x804d2b, 0.06);
-      // Frente e trás (eixo X)
       addCyl(woodParts, logRadius, logRadius, 6.18, 8, cFB, 0, ly, 2.22, 0, 0, Math.PI / 2);
       addCyl(woodParts, logRadius, logRadius, 6.18, 8, cFB, 0, ly, -2.22, 0, 0, Math.PI / 2);
-      // Laterais (eixo Z, meio curso acima para encaixe real)
       const sideY = ly + logSpacing * 0.5;
       if (sideY < 2.88) {
         addCyl(woodParts, logRadius, logRadius, 5.38, 8, cLR, -2.62, sideY, 0, Math.PI / 2, 0, 0);
         addCyl(woodParts, logRadius, logRadius, 5.38, 8, cLR, 2.62, sideY, 0, Math.PI / 2, 0, 0);
       }
     }
-    // Acabamento claro nos cortes das pontas dos troncos nos 4 cantos
     for (let i = 0; i < logCourses; i++) {
       const ly = 0.14 + i * logSpacing;
       for (const sx of [-1, 1]) {
@@ -776,7 +1286,6 @@ export class Props {
       }
     }
 
-    // 5. Oitões triangulares (frente e trás) fechados + troncos horizontais graduais
     const gableShape = new THREE.Shape();
     gableShape.moveTo(-2.72, 2.82);
     gableShape.lineTo(2.72, 2.82);
@@ -795,7 +1304,6 @@ export class Props {
       addCyl(woodParts, 0.132, 0.132, halfW * 2, 7, col, 0, gy, -2.24, 0, 0, Math.PI / 2);
     }
 
-    // 6. Telhado duas águas com beirais generosos, cumeeira e telhas em camadas
     const roofRise = 2.32;
     const roofRun = 2.76;
     const roofTheta = Math.atan2(roofRise, roofRun);
@@ -808,7 +1316,6 @@ export class Props {
     const roofCenterX = roofHalfSpan * 0.5;
 
     for (const side of [-1, 1]) {
-      // Base estrutural do telhado
       addBox(
         woodParts,
         slopeLen + 0.08,
@@ -822,7 +1329,6 @@ export class Props {
         0,
         -side * roofTheta
       );
-      // Fileiras de telhas sobrepostas em 3D
       const rows = 9;
       const tabsPerRow = 10;
       const tabDepth = roofDepth / tabsPerRow;
@@ -851,7 +1357,6 @@ export class Props {
           );
         }
       }
-      // Tábuas de testa frontais e traseiras (beirais)
       for (const ez of [-roofDepth * 0.5 + 0.04, roofDepth * 0.5 - 0.04]) {
         addBox(
           woodParts,
@@ -868,11 +1373,9 @@ export class Props {
         );
       }
     }
-    // Viga da cumeeira (ridge beam) passando da frente e de trás
     addCyl(roofParts, 0.18, 0.18, roofDepth + 0.45, 7, 0x3b221a, 0, peakY + 0.1, 0, Math.PI / 2, 0, 0);
     addBox(roofParts, 0.46, 0.16, roofDepth + 0.1, 0x45281f, 0, peakY + 0.12, 0);
 
-    // 7. Cobertura da varanda frontal (awning)
     const awStartZ = 2.26;
     const awEndZ = 4.66;
     const awStartY = 2.82;
@@ -905,7 +1408,6 @@ export class Props {
         );
       }
     }
-    // Viga frontal da varanda + 4 pilares + mãos-francesas
     addBox(woodParts, 5.92, 0.18, 0.22, 0x52321d, 0, 2.17, 4.24);
     for (const sx of [-1, 1]) {
       addBox(woodParts, 0.18, 0.18, 2.02, 0x52321d, sx * 2.68, 2.17, 3.28);
@@ -914,13 +1416,11 @@ export class Props {
       addBox(woodParts, 0.19, 2.12, 0.19, 0x6a4024, px, 1.06, 4.24);
       addBox(woodParts, 0.27, 0.12, 0.27, 0x4b2d18, px, 0.06, 4.24);
     }
-    // Mãos-francesas diagonais no arco de entrada e cantos
     addBox(woodParts, 0.09, 0.58, 0.09, 0x5a351e, -1.27, 1.94, 4.24, 0, 0, -0.78);
     addBox(woodParts, 0.09, 0.58, 0.09, 0x5a351e, 1.27, 1.94, 4.24, 0, 0, 0.78);
     addBox(woodParts, 0.09, 0.58, 0.09, 0x5a351e, -2.47, 1.94, 4.24, 0, 0, 0.78);
     addBox(woodParts, 0.09, 0.58, 0.09, 0x5a351e, 2.47, 1.94, 4.24, 0, 0, -0.78);
 
-    // 8. Guarda-corpo (corrimãos e balaústres da varanda)
     for (const side of [-1, 1]) {
       const rx0 = side * 1.15;
       const rx1 = side * 2.62;
@@ -932,7 +1432,6 @@ export class Props {
         const bx = rx0 + ((b + 0.5) / 5) * (rx1 - rx0);
         addBox(woodParts, 0.07, 0.72, 0.07, 0x744729, bx, 0.55, 4.24);
       }
-      // Lateral da varanda
       addBox(woodParts, 0.12, 0.09, 1.88, 0x5e3820, side * 2.68, 0.92, 3.24);
       addBox(woodParts, 0.09, 0.07, 1.88, 0x5e3820, side * 2.68, 0.18, 3.24);
       for (let b = 0; b < 6; b++) {
@@ -941,7 +1440,6 @@ export class Props {
       }
     }
 
-    // 9. Material de vidro quente (emissivo ajustado pelo ciclo dia/noite)
     const glowMat = new THREE.MeshStandardMaterial({
       color: 0xffdf99,
       emissive: new THREE.Color(0xff9b38),
@@ -958,7 +1456,6 @@ export class Props {
       cabinGroup.add(pane);
     };
 
-    // Porta frontal de tábuas com ferragens e janelinha
     addBox(woodParts, 1.24, 2.18, 0.16, 0x452816, 0, 1.09, 2.34);
     addBox(woodParts, 1.04, 2.04, 0.07, 0x5c361e, 0, 1.02, 2.36);
     for (let d = 0; d < 4; d++) {
@@ -967,19 +1464,15 @@ export class Props {
     }
     addBox(woodParts, 1.02, 0.14, 0.05, 0x452816, 0, 0.36, 2.42);
     addBox(woodParts, 1.02, 0.14, 0.05, 0x452816, 0, 1.12, 2.42);
-    // Pequena janela iluminada no topo da porta
     addGlowingPane(0.42, 0.42, 0, 1.62, 2.43);
     addBox(woodParts, 0.48, 0.05, 0.04, 0x3b2213, 0, 1.62, 2.44);
     addBox(woodParts, 0.05, 0.48, 0.04, 0x3b2213, 0, 1.62, 2.44);
-    // Dobradiças e maçaneta de latão
     addBox(metalParts, 0.32, 0.06, 0.03, 0x26292d, -0.32, 1.68, 2.43);
     addBox(metalParts, 0.32, 0.06, 0.03, 0x26292d, -0.32, 0.48, 2.43);
     pushPart(metalParts, new THREE.SphereGeometry(0.055, 8, 6), 0xd4a64a, 0.36, 0.98, 2.46);
-    // Tapete de entrada rústico
     addBox(woodParts, 1.12, 0.025, 0.58, 0x8f5d38, 0, 0.015, 2.74);
     addBox(woodParts, 0.96, 0.03, 0.44, 0xa8764b, 0, 0.016, 2.74);
 
-    // 10. Helper de janelas completas (moldura, esquadrias, peitoril, venezianas verdes e floreira)
     const flowerPalette = [0xf25c5c, 0xffd84d, 0xfaf2e3, 0xff8fa3];
     const buildWindow = (px, py, pz, ry, width = 0.92, height = 0.96, withFlowerBox = true) => {
       const nx = Math.sin(ry);
@@ -988,20 +1481,15 @@ export class Props {
       const tz = -Math.sin(ry);
       const toWorld = (lx, ly, lz) => [px + lx * tx + lz * nx, py + ly, pz + lx * tz + lz * nz];
 
-      // Moldura
       const [fx, fy, fz] = toWorld(0, 0, 0.02);
       addBox(woodParts, width + 0.2, height + 0.2, 0.14, 0x452816, fx, fy, fz, 0, ry, 0);
-      // Vidro brilhante
       const [gx, gy, gz] = toWorld(0, 0, 0.095);
       addGlowingPane(width - 0.04, height - 0.04, gx, gy, gz, ry);
-      // Esquadrias em cruz
       const [mx, my, mz] = toWorld(0, 0, 0.11);
       addBox(woodParts, width + 0.02, 0.055, 0.04, 0x3b2213, mx, my, mz, 0, ry, 0);
       addBox(woodParts, 0.055, height + 0.02, 0.04, 0x3b2213, mx, my, mz, 0, ry, 0);
-      // Peitoril saliente
-      const [sx, sy, sz] = toWorld(0, -height * 0.5 - 0.1, 0.1); 
+      const [sx, sy, sz] = toWorld(0, -height * 0.5 - 0.1, 0.1);
       addBox(woodParts, width + 0.34, 0.09, 0.26, 0x5c371f, sx, sy, sz, 0, ry, 0);
-      // Venezianas verde-floresta levemente abertas
       for (const side of [-1, 1]) {
         const [shx, shy, shz] = toWorld(side * (width * 0.5 + 0.25), 0, 0.09);
         const shutterRy = ry - side * 0.18;
@@ -1009,7 +1497,6 @@ export class Props {
         addBox(foliageParts, 0.24, 0.06, 0.07, 0x21442a, shx, shy + height * 0.26, shz, 0, shutterRy, 0);
         addBox(foliageParts, 0.24, 0.06, 0.07, 0x21442a, shx, shy - height * 0.26, shz, 0, shutterRy, 0);
       }
-      // Floreira cheia de florzinhas
       if (withFlowerBox) {
         const [bx, by, bz] = toWorld(0, -height * 0.5 - 0.26, 0.16);
         addBox(woodParts, width + 0.14, 0.22, 0.24, 0x59341d, bx, by, bz, 0, ry, 0);
@@ -1024,14 +1511,12 @@ export class Props {
       }
     };
 
-    // Janelas frontais, laterais e traseira
     buildWindow(-1.68, 1.5, 2.34, 0, 0.88, 0.92, true);
     buildWindow(1.68, 1.5, 2.34, 0, 0.88, 0.92, true);
     buildWindow(-2.74, 1.5, 1.15, -Math.PI / 2, 0.92, 0.94, true);
     buildWindow(2.74, 1.5, 0.95, Math.PI / 2, 0.92, 0.94, true);
     buildWindow(0, 1.5, -2.34, Math.PI, 1.24, 0.94, true);
 
-    // Janela circular do sótão no oitão frontal
     pushPart(woodParts, new THREE.TorusGeometry(0.42, 0.075, 7, 12), 0x452816, 0, 3.82, 2.39);
     const atticGlass = new THREE.Mesh(new THREE.CircleGeometry(0.38, 12), glowMat);
     atticGlass.position.set(0, 3.82, 2.395);
@@ -1039,12 +1524,10 @@ export class Props {
     addBox(woodParts, 0.78, 0.055, 0.04, 0x3b2213, 0, 3.82, 2.41);
     addBox(woodParts, 0.055, 0.78, 0.04, 0x3b2213, 0, 3.82, 2.41);
 
-    // 11. Chaminé alta de pedra na lateral esquerda (-X)
     const chX = -3.02;
     const chZ = -0.55;
     const chBaseH = foundationH + 2.75;
     addBox(stoneParts, 1.16, chBaseH, 1.32, 0x767a80, chX, baseBottom + chBaseH * 0.5, chZ);
-    // Detalhes de alvenaria salientes na chaminé
     for (let s = 0; s < 14; s++) {
       const sy = -0.15 + s * 0.42;
       if (sy > 5.45) break;
@@ -1075,7 +1558,6 @@ export class Props {
     addBox(stoneParts, 1.08, 0.12, 1.18, 0x8a8f94, chX + 0.06, 6.12, chZ);
     this._smokeOrigin.copy(this._cabinLocalToWorld(chX + 0.06, 5.95, chZ));
 
-    // 12. Abrigo de lenha + lenha empilhada na lateral direita (+X)
     const fwX = 3.12;
     const fwZ = -1.12;
     addBox(woodParts, 0.68, 0.1, 1.62, 0x4d301d, fwX, 0.05, fwZ);
@@ -1091,31 +1573,24 @@ export class Props {
         addCyl(woodParts, 0.082, 0.082, 0.03, 7, addTone(0xc29864, 0.06), fwX + 0.275, ly, lz, 0, 0, Math.PI / 2);
       }
     }
-    // Toco de corte com machadinha cravada
     const stGroundY = this.terrain.getHeight(this._cabinLocalToWorld(3.98, 0, 1.4).x, this._cabinLocalToWorld(3.98, 0, 1.4).z) - c.floorY;
     addCyl(woodParts, 0.3, 0.36, 0.78, 9, 0x5c3820, 3.98, stGroundY + 0.28, 1.4);
     addCyl(woodParts, 0.27, 0.27, 0.04, 9, 0xc9a06a, 3.98, stGroundY + 0.67, 1.4);
-    // Machadinha fincada
     addBox(metalParts, 0.045, 0.24, 0.18, 0x7b8288, 3.98, stGroundY + 0.76, 1.42, 0.35, 0.2, 0.15);
     addBox(woodParts, 0.055, 0.72, 0.075, 0x8a5b32, 3.95, stGroundY + 0.98, 1.56, -0.58, 0.18, 0.15);
 
-    // 13. Banco rústico e barril com aros de ferro na varanda
     addBox(woodParts, 1.38, 0.09, 0.48, 0x7e4f2c, -1.78, 0.44, 2.74);
     addBox(woodParts, 1.38, 0.42, 0.07, 0x6f4324, -1.78, 0.74, 2.54, -0.14, 0, 0);
     addBox(woodParts, 0.1, 0.44, 0.42, 0x50301a, -2.32, 0.22, 2.74);
     addBox(woodParts, 0.1, 0.44, 0.42, 0x50301a, -1.24, 0.22, 2.74);
-    // Mantinha xadrez dobrada no banco
     addBox(foliageParts, 0.46, 0.08, 0.42, 0xa83834, -1.48, 0.51, 2.74);
-    // Barril rústico com aros metálicos na direita da varanda
     const brX = 2.04;
     const brZ = 2.76;
     addCyl(woodParts, 0.29, 0.26, 0.78, 10, 0x764726, brX, 0.39, brZ);
     addCyl(metalParts, 0.285, 0.285, 0.045, 10, 0x2a2d32, brX, 0.18, brZ);
     addCyl(metalParts, 0.296, 0.296, 0.045, 10, 0x2a2d32, brX, 0.62, brZ);
-    // Caixote pequeno perto do barril
     addBox(woodParts, 0.46, 0.42, 0.46, 0x8f5f35, 1.54, 0.21, 2.74, 0, 0.22, 0);
 
-    // 14. Arbustos fofinhos low-poly abraçando a fundação de pedra
     const bushSpots = [
       [-2.85, 2.58, 0.48], [-3.25, 2.1, 0.4], [2.85, 2.55, 0.44],
       [-3.32, -1.85, 0.52], [-2.55, -2.85, 0.55], [2.5, -2.85, 0.56],
@@ -1129,7 +1604,6 @@ export class Props {
       pushPart(foliageParts, new THREE.DodecahedronGeometry(br * 0.72, 1), addTone(0x459437, 0.08), bx + br * 0.45, bgy + br * 0.42, bz + br * 0.2);
     }
 
-    // 15. Escada frontal de madeira/pedra (cada degrau <= 0.21m para subir andando suave)
     const stairProbeZ = 5.4;
     const probeW = this._cabinLocalToWorld(0, 0, stairProbeZ);
     const frontTerrainY = this.terrain.getHeight(probeW.x, probeW.z);
@@ -1147,7 +1621,6 @@ export class Props {
       addBox(woodParts, 2.08, 0.1, stepDepth + 0.04, addTone(0x7c4e2e, 0.05), 0, topY - 0.05, cz);
       addBox(stoneParts, 1.98, blockH, stepDepth - 0.02, addTone(0x7b8085, 0.06), 0, topY - 0.08 - blockH * 0.5, cz);
     }
-    // Pequenos corrimãos laterais baixos acompanhando a escada
     for (const side of [-1, 1]) {
       addBox(woodParts, 0.13, 0.85, 0.13, 0x623b20, side * 1.06, -stairDrop + 0.42, stairEndZ - 0.12);
       const railLen = Math.hypot(stairEndZ - 4.24, stairDrop);
@@ -1164,7 +1637,6 @@ export class Props {
       stepRise,
     };
 
-    // Finaliza malhas mescladas da cabana (pouquíssimos draw calls)
     const makeMesh = (parts, roughness, metalness = 0, flatShading = true) => {
       const geo = mergeColoredGeometries(parts);
       const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness, metalness, flatShading });
@@ -1179,7 +1651,6 @@ export class Props {
     makeMesh(metalParts, 0.42, 0.72, true);
     makeMesh(foliageParts, 0.84, 0.0, true);
 
-    // 16. Lanterna de ferro pendurada na entrada (balança suave ao vento + luz quente)
     const lanternPivot = new THREE.Group();
     lanternPivot.position.set(1.06, 2.08, 4.44);
     const ironMat = new THREE.MeshStandardMaterial({ color: 0x26292e, roughness: 0.45, metalness: 0.75 });
@@ -1207,7 +1678,6 @@ export class Props {
 
     this.group.add(cabinGroup);
 
-    // 17. Caminho sinuoso de pedras do pé da escada até o campo aberto
     const pathStoneMat = new THREE.MeshStandardMaterial({ color: 0x868b90, roughness: 0.94, flatShading: true });
     const pathCount = 7;
     for (let i = 0; i < pathCount; i++) {
@@ -1227,7 +1697,6 @@ export class Props {
       this._pathPoints.push({ x: wp.x, z: wp.z, r: sr + 0.35 });
     }
 
-    // Poste de lanterna rústico na entrada do caminho (guia visual à noite)
     const postW = this._cabinLocalToWorld(1.55, 0, stairEndZ + 4.9);
     const postY = this.terrain.getHeight(postW.x, postW.z);
     const postGroup = new THREE.Group();
@@ -1250,7 +1719,6 @@ export class Props {
     this._cabinLights.push({ light: postLight, day: 1.0, night: 14, phase: 3.1 });
     this._postColliders.push({ x: postW.x, z: postW.z, r: 0.25 });
 
-    // 18. Fumaça animada subindo da chaminé
     const puffGeo = new THREE.IcosahedronGeometry(0.32, 1);
     for (let i = 0; i < 12; i++) {
       const puffMat = new THREE.MeshStandardMaterial({
@@ -1275,7 +1743,6 @@ export class Props {
       });
     }
 
-    // 19. Colisores locais da cabana (paredes, chaminé, lenha, toco, pilares, guarda-corpo, banco, barril)
     this._cabinColliders = [
       { minX: -2.8, maxX: 2.8, minZ: -2.42, maxZ: 2.38, maxY: 5.5 },
       { minX: -3.64, maxX: -2.62, minZ: -1.24, maxZ: 0.14, maxY: 6.5 },
@@ -1347,7 +1814,6 @@ export class Props {
   }
 
   update(elapsed, dt, sunHeight = 0.5) {
-    // 0 = dia claro, 1 = pôr do sol / noite
     const nightFactor = Math.max(0, Math.min(1, (0.28 - sunHeight) / 0.45));
     const pulse = Math.sin(elapsed * 5.2) * 0.08 + Math.sin(elapsed * 11.7) * 0.04;
 
@@ -1385,6 +1851,15 @@ export class Props {
     }
   }
 
+  _positionRockProxy(rock) {
+    this._rockProxy.geometry = this._rockVariants[rock.variantIdx];
+    this._rockProxy.position.copy(rock.pos);
+    this._rockProxy.rotation.copy(rock.rot);
+    this._rockProxy.scale.copy(rock.scale);
+    this._rockProxy.updateMatrixWorld(true);
+    return this._rockProxy;
+  }
+
   getSupportAt(x, z, footY, stepHeight, terrainHeight, terrainNormal) {
     let bestY = terrainHeight;
     let bestNormal = terrainNormal.clone();
@@ -1403,6 +1878,7 @@ export class Props {
       if (dist > rock.approxRadius + 0.45) continue;
       if (rock.topY < terrainHeight - 0.1) continue;
 
+      const proxy = this._positionRockProxy(rock);
       const maxReachY = footY + stepHeight;
       this._raycaster.near = 0;
       this._raycaster.far = Math.max(stepHeight + 0.5, maxReachY - terrainHeight + 0.25);
@@ -1410,13 +1886,13 @@ export class Props {
       for (const [ox, oz, isCenter] of sampleOffsets) {
         this._tempOrigin.set(x + ox, maxReachY, z + oz);
         this._raycaster.set(this._tempOrigin, DOWN);
-        const hits = this._raycaster.intersectObject(rock.mesh, false);
+        const hits = this._raycaster.intersectObject(proxy, false);
         if (hits.length === 0) continue;
 
         const hit = hits[0];
         if (!hit.face) continue;
 
-        this._tempNormal.copy(hit.face.normal).transformDirection(rock.mesh.matrixWorld).normalize();
+        this._tempNormal.copy(hit.face.normal).transformDirection(proxy.matrixWorld).normalize();
         const minNormalY = hit.point.y > footY + 0.04 ? 0.62 : 0.5;
         if (this._tempNormal.y < minNormalY) continue;
 
@@ -1482,6 +1958,7 @@ export class Props {
       const dist = Math.hypot(dx, dz);
       if (dist > rock.approxRadius + playerRadius + 0.25) continue;
 
+      const proxy = this._positionRockProxy(rock);
       const dirX = dist > 0.0001 ? dx / dist : 1;
       const dirZ = dist > 0.0001 ? dz / dist : 0;
 
@@ -1509,10 +1986,10 @@ export class Props {
         this._tempOrigin.set(rock.x + dirX * startDist, checkY, rock.z + dirZ * startDist);
         this._raycaster.set(this._tempOrigin, this._tempDir);
 
-        const hits = this._raycaster.intersectObject(rock.mesh, false);
+        const hits = this._raycaster.intersectObject(proxy, false);
         if (hits.length === 0 || !hits[0].face) continue;
 
-        this._tempNormal.copy(hits[0].face.normal).transformDirection(rock.mesh.matrixWorld).normalize();
+        this._tempNormal.copy(hits[0].face.normal).transformDirection(proxy.matrixWorld).normalize();
         if (this._tempNormal.y >= 0.62) continue;
 
         const surfaceRadius = startDist - hits[0].distance;
