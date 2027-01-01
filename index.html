@@ -9,7 +9,12 @@
 <body>
   <div id="lock-hint">Clique para olhar ao redor · <strong>WASD</strong> correr · <strong>Shift</strong> andar · <strong>Espaço</strong> pular · <strong>V</strong> câmera</div>
   <script type="importmap">
-    { "imports": { "three": "https://unpkg.com/three@0.170.0/build/three.module.js" } }
+    {
+      "imports": {
+        "three": "https://unpkg.com/three@0.170.0/build/three.module.js",
+        "three/addons/": "https://unpkg.com/three@0.170.0/examples/jsm/"
+      }
+    }
   </script>
   <script type="module" src="./src/main.js"></script>
 </body>
