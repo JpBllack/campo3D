@@ -24,6 +24,10 @@ export class InputManager {
     this._onPointerUp = this._onPointerUp.bind(this);
     this._onWheel = this._onWheel.bind(this);
     this._onBlur = this._onBlur.bind(this);
+    this._rightDown = false;
+    domElement.addEventListener('contextmenu', (e) => e.preventDefault());
+    window.addEventListener('mousedown', (e) => { if (e.button === 2) this._rightDown = true; });
+    window.addEventListener('mouseup', (e) => { if (e.button === 2) this._rightDown = false; });
 
     // Cycle control state
     this._cycleEnabled = true;  // Default: cycle is enabled
@@ -129,6 +133,7 @@ export class InputManager {
 
   _onBlur() {
     this.keys.clear();
+    this._rightDown = false;
     this._isDragging = false;
   }
 
@@ -142,8 +147,13 @@ export class InputManager {
     return { x, z };
   }
 
+  isBlocking() {
+    return this._rightDown || this.keys.has('KeyR');
+  }
+
   isRunning() {
-    return this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
+    // correr é o padrão; segure Shift para andar
+    return !(this.keys.has('ShiftLeft') || this.keys.has('ShiftRight'));
   }
 
   consumeJump() {

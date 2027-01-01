@@ -1,4 +1,7 @@
+import { Vigil } from '../world/Vigil.js';
+import { Skeletons } from '../entities/Skeletons.js';
 import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { SETTINGS } from '../config/settings.js';
 import { InputManager } from './InputManager.js';
 import { Terrain } from '../world/Terrain.js';
@@ -52,6 +55,7 @@ export class Game {
     this.pollen = new Pollen(this.scene, this.settings);
     this.player = new Player(this.scene, this.terrain, this.settings);
     this.ocean = new Ocean(this.scene);
+    this.skeletons = new Skeletons(this.scene, this.terrain, this.player);
     this.landmark = new Landmark(this.scene, this.terrain, this.props, this.settings);
     this.dust = new Dust(this.scene);
     this.audio = new GameAudio();
@@ -102,6 +106,16 @@ export class Game {
 
     this.scene.add(this.sunLight);
     this.scene.add(this.sunLight.target);
+
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    const roomEnv = new RoomEnvironment();
+    this._envRT = pmrem.fromScene(roomEnv, 0.04);
+    this.scene.environment = this._envRT.texture;
+    if ('environmentIntensity' in this.scene) {
+      this.scene.environmentIntensity = 0.48;
+    }
+    roomEnv.dispose?.();
+    pmrem.dispose();
   }
 
   _findCameraHudElement() {
@@ -942,6 +956,11 @@ export class Game {
       this.hemiLight.intensity = THREE.MathUtils.lerp(0.92, 0.28, nightFactor);
     }
 
+    // Reduz o reflexo do ambiente PBR à noite para metais e personagem não brilharem
+    if ('environmentIntensity' in this.scene) {
+      this.scene.environmentIntensity = THREE.MathUtils.lerp(0.48, 0.08, nightFactor);
+    }
+
     // Lanterninha quente no personagem durante a noite
     if (this._playerLantern) {
       this._playerLantern.intensity = nightFactor * (3.2 + Math.sin(this.elapsed * 7.5) * 0.22);
@@ -1025,7 +1044,9 @@ export class Game {
       this.audio?.swordSwing?.();
     }
     const atkHit = this.player.consumeAttackHit?.();
+    this.skeletons.update(dt, this.sky._nightFactor ?? 0, this.audio);
     if (atkHit) {
+      if (this.skeletons.hit(atkHit)) this.audio?.woodHit?.(1.2);
       const res = this.landmark.hitDummy(
         atkHit.origin,
         atkHit.forwardX,
@@ -1041,7 +1062,8 @@ export class Game {
       }
     }
     this._updateModMenuStats();
-    this.worldObjectives?.update(dt, this.player.position, this.elapsed, this.sky?.time ?? 1.2, this.audio);
+    this.vigil = this.vigil || new Vigil(this);
+    this.vigil.update(dt);
     this._updateFeedback(dt);
     this.playerCamera.update(dt, this.player, this.input, this.terrain);
     this._updateCameraHud();
