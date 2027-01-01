@@ -13,6 +13,27 @@ export class PlayerCamera {
 
     this._lookTarget = new THREE.Vector3();
     this._desiredPos = new THREE.Vector3();
+    this._baseFov = camera.fov || 62;
+    this._currentFov = this._baseFov;
+    this._distBonus = 0;
+  }
+
+  _updateFov(dt, player, hSpeed) {
+    const walkSpd = this.settings.player.walkSpeed || 3.4;
+    const runSpd = this.settings.player.runSpeed || 7.4;
+    const isDodging = Boolean(player.isDodging);
+    const sprintRatio = clamp((hSpeed - walkSpd) / Math.max(runSpd - walkSpd, 0.5), 0, 1.25);
+    const fovBoost = isDodging ? 6.5 : sprintRatio * 5.0;
+    const targetFov = this._baseFov + clamp(fovBoost, 0, this.isFirstPerson ? 5.5 : 7.5);
+    const rate = targetFov > this._currentFov ? (isDodging ? 14 : 9) : 6.5;
+    this._currentFov += (targetFov - this._currentFov) * (1 - Math.exp(-rate * dt));
+    if (Math.abs(targetFov - this._currentFov) < 0.01) {
+      this._currentFov = targetFov;
+    }
+    if (Math.abs(this._currentFov - this.camera.fov) > 0.025) {
+      this.camera.fov = this._currentFov;
+      this.camera.updateProjectionMatrix();
+    }
   }
 
   update(dt, player, input, terrain) {
@@ -26,6 +47,9 @@ export class PlayerCamera {
 
     const { dx, dy } = input.consumeLookDelta();
     this.yaw -= dx * cfg.sensitivity;
+
+    const hSpeed = Math.hypot(player.velocity.x, player.velocity.z);
+    this._updateFov(dt, player, hSpeed);
 
     if (this.isFirstPerson) {
       this.pitch = clamp(this.pitch - dy * cfg.sensitivity, -cfg.firstMaxPitch, cfg.firstMaxPitch);
@@ -49,9 +73,17 @@ export class PlayerCamera {
       this.distance = clamp(this.distance + wheel, cfg.thirdMinDist, cfg.thirdMaxDist);
     }
 
+    const isDodging = Boolean(player.isDodging);
+    const walkSpd = this.settings.player.walkSpeed || 3.4;
+    const runSpd = this.settings.player.runSpeed || 7.4;
+    const sprintRatio = clamp((hSpeed - walkSpd) / Math.max(runSpd - walkSpd, 0.5), 0, 1.25);
+    const targetDistBonus = isDodging ? 0.42 : sprintRatio * 0.28;
+    this._distBonus += (targetDistBonus - this._distBonus) * (1 - Math.exp(-(isDodging ? 12 : 7) * dt));
+    const effectiveDist = clamp(this.distance + this._distBonus, cfg.thirdMinDist, cfg.thirdMaxDist + 0.6);
+
     const focusY = player.position.y + 1.25;
-    const horizDist = Math.cos(this.pitch) * this.distance;
-    const offsetY = Math.sin(this.pitch) * this.distance;
+    const horizDist = Math.cos(this.pitch) * effectiveDist;
+    const offsetY = Math.sin(this.pitch) * effectiveDist;
 
     this._desiredPos.set(
       player.position.x + Math.sin(this.yaw) * horizDist,

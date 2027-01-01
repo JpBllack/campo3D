@@ -1,5 +1,4 @@
-import { Vigil } from '../world/Vigil.js';
-import { Skeletons } from '../entities/Skeletons.js';
+
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { SETTINGS } from '../config/settings.js';
@@ -55,7 +54,7 @@ export class Game {
     this.pollen = new Pollen(this.scene, this.settings);
     this.player = new Player(this.scene, this.terrain, this.settings);
     this.ocean = new Ocean(this.scene);
-    this.skeletons = new Skeletons(this.scene, this.terrain, this.player);
+    this.skeletons = null;
     this.landmark = new Landmark(this.scene, this.terrain, this.props, this.settings);
     this.dust = new Dust(this.scene);
     this.audio = new GameAudio();
@@ -76,9 +75,8 @@ export class Game {
     this._setupEquipToast();
     this._setupModMenu();
     this._setupNightLantern();
-    this._setupCompassHud();
     this._cameraHintEl = this._findCameraHintElement();
-    this.worldObjectives = new WorldObjectives(this.scene, this.terrain, this.props, this.settings);
+    this.worldObjectives = null;
     this.player.onEquipChange = () => this._syncModEquipUi();
     this._syncModEquipUi();
 
@@ -243,12 +241,13 @@ export class Game {
     Object.assign(this._modMenuEl.style, {
       position: 'fixed',
       top: '50px',
-      left: '14px',
-      width: '274px',
-      maxHeight: '84vh',
+      left: '50%',
+      transform: 'translateX(-50%)',
+      width: 'min(92vw, 880px)',
+      maxHeight: '78vh',
       overflowY: 'auto',
-      padding: '12px 14px',
-      borderRadius: '10px',
+      padding: '14px 16px',
+      borderRadius: '12px',
       background: 'rgba(12, 18, 14, 0.95)',
       color: '#e2f5e8',
       fontFamily: 'monospace',
@@ -256,8 +255,8 @@ export class Game {
       userSelect: 'none',
       zIndex: '50',
       border: '1px solid #4a90e2',
-      boxShadow: '0 8px 24px rgba(0,0,0,0.6)',
-      backdropFilter: 'blur(6px)',
+      boxShadow: '0 10px 28px rgba(0,0,0,0.65)',
+      backdropFilter: 'blur(8px)',
     });
     const stopAll = (e) => e.stopPropagation();
     this._modMenuEl.addEventListener('pointerdown', stopAll);
@@ -266,35 +265,26 @@ export class Game {
     this._modMenuEl.addEventListener('wheel', stopAll);
 
     this._modMenuEl.innerHTML = `
-      <div style="font-weight: bold; color: #ff9d00; margin-bottom: 12px; border-bottom: 1px solid #334; padding-bottom: 6px; display: flex; justify-content: space-between;">
+      <div style="font-weight: bold; color: #ff9d00; margin-bottom: 12px; border-bottom: 1px solid #2b3840; padding-bottom: 8px; display: flex; justify-content: space-between; align-items: center;">
         <span>⚙️ MODMENU (Shift+G)</span>
+        <span style="font-size: 10px; color: #94a3b8; font-weight: normal;">Modo Limpo · Horizontal</span>
       </div>
-
-      <div style="margin-bottom: 12px;">
-        <div style="margin-bottom: 4px; color: #aaa;">Ciclo Dia/Noite:</div>
-        <button id="mm-toggle-cycle" style="width: 100%; padding: 6px; border-radius: 6px; border: 1px solid #7dff9b; background: #1b3a24; color: #7dff9b; font-weight: bold; cursor: pointer; font-family: monospace;">
-          🟢 Ligado
-        </button>
-      </div>
-
-      <div style="margin-bottom: 12px;">
-        <div style="margin-bottom: 4px; color: #aaa; display: flex; justify-content: space-between;">
-          <span>Velocidade:</span>
-          <span id="mm-speed-val" style="color: #7dff9b;">1.0x</span>
-        </div>
-        <input type="range" id="mm-speed-slider" min="0.1" max="10.0" step="0.1" value="1.0" style="width: 100%; cursor: pointer; accent-color: #7dff9b;">
-        <div style="display: flex; justify-content: space-between; font-size: 10px; color: #666; margin-top: 2px;">
-          <span>0.1x (Lento)</span>
-          <span>10.0x (Rápido)</span>
-        </div>
-      </div>
-
-      <div style="margin-bottom: 8px;">
-        <div style="margin-bottom: 4px; color: #aaa;">Forçar Horário:</div>
-        <div style="display: flex; gap: 6px;">
-          <button id="mm-btn-day" style="flex: 1; padding: 6px 4px; border-radius: 6px; border: 1px solid #7ac3f2; background: #1a2f4a; color: #7ac3f2; cursor: pointer; font-family: monospace; font-size: 11px;">☀️ Dia</button>
-          <button id="mm-btn-sunset" style="flex: 1; padding: 6px 4px; border-radius: 6px; border: 1px solid #ff7a50; background: #4a221a; color: #ff7a50; cursor: pointer; font-family: monospace; font-size: 11px;">🌅 Tarde</button>
-          <button id="mm-btn-night" style="flex: 1; padding: 6px 4px; border-radius: 6px; border: 1px solid #b57afe; background: #2f1a4a; color: #b57afe; cursor: pointer; font-family: monospace; font-size: 11px;">🌙 Noite</button>
+      <div id="mm-grid" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; align-items: stretch;">
+        <div style="background: rgba(20, 28, 24, 0.85); border: 1px solid #2b3840; border-radius: 8px; padding: 10px;">
+          <div style="font-weight: bold; color: #7dff9b; margin-bottom: 8px; font-size: 12px;">Ciclo Dia/Noite</div>
+          <button id="mm-toggle-cycle" style="width: 100%; padding: 6px; border-radius: 6px; border: 1px solid #7dff9b; background: #1b3a24; color: #7dff9b; font-weight: bold; cursor: pointer; font-family: monospace; margin-bottom: 8px;">
+            🟢 Ligado
+          </button>
+          <div style="margin-bottom: 4px; color: #aaa; display: flex; justify-content: space-between; font-size: 11px;">
+            <span>Velocidade:</span>
+            <span id="mm-speed-val" style="color: #7dff9b;">1.0x</span>
+          </div>
+          <input type="range" id="mm-speed-slider" min="0.1" max="10.0" step="0.1" value="1.0" style="width: 100%; cursor: pointer; accent-color: #7dff9b; margin-bottom: 8px;">
+          <div style="display: flex; gap: 6px;">
+            <button id="mm-btn-day" style="flex: 1; padding: 6px 4px; border-radius: 6px; border: 1px solid #7ac3f2; background: #1a2f4a; color: #7ac3f2; cursor: pointer; font-family: monospace; font-size: 11px;">☀️ Dia</button>
+            <button id="mm-btn-sunset" style="flex: 1; padding: 6px 4px; border-radius: 6px; border: 1px solid #ff7a50; background: #4a221a; color: #ff7a50; cursor: pointer; font-family: monospace; font-size: 11px;">🌅 Tarde</button>
+            <button id="mm-btn-night" style="flex: 1; padding: 6px 4px; border-radius: 6px; border: 1px solid #b57afe; background: #2f1a4a; color: #b57afe; cursor: pointer; font-family: monospace; font-size: 11px;">🌙 Noite</button>
+          </div>
         </div>
       </div>
     `;
@@ -370,12 +360,14 @@ export class Game {
     const baseJump = this.settings.player.jumpSpeed;
     const combat = this.settings.combat;
 
+    const gridEl = this._modMenuEl.querySelector('#mm-grid') || this._modMenuEl;
     const makeSection = (title, accent) => {
       const sec = document.createElement('div');
       Object.assign(sec.style, {
-        marginTop: '12px',
-        paddingTop: '10px',
-        borderTop: '1px solid #2b3840',
+        background: 'rgba(20, 28, 24, 0.85)',
+        border: '1px solid #2b3840',
+        borderRadius: '8px',
+        padding: '10px',
       });
       const hdr = document.createElement('div');
       hdr.textContent = title;
@@ -386,7 +378,7 @@ export class Game {
         fontSize: '12px',
       });
       sec.appendChild(hdr);
-      this._modMenuEl.appendChild(sec);
+      gridEl.appendChild(sec);
       return sec;
     };
 
@@ -494,67 +486,11 @@ export class Game {
       if (this.isPaused) this.setPaused(false, { lockPointer: false });
     };
 
-    // Secao: Combate e Treino
-    const combatSec = makeSection('Combate & Treino (Clique Esq / F)', '#f87171');
-    makeToggle(combatSec, 'Espada', combat.enabled, (v) => {
-      combat.enabled = v;
-    });
-    makeToggle(combatSec, 'Mostrar Hitbox', combat.showHitbox, (v) => {
-      combat.showHitbox = v;
-    });
-    makeToggle(combatSec, 'Auto-Reset Boneco', combat.dummyAutoReset, (v) => {
-      combat.dummyAutoReset = v;
-    });
-    this._modDamageSlider = makeSlider(combatSec, 'Dano', 5, 120, 1, combat.damage, '', (v) => {
-      combat.damage = v;
-    });
-    makeSlider(combatSec, 'Alcance', 1.5, 6.0, 0.1, combat.range, 'm', (v) => {
-      combat.range = v;
-    });
-    makeSlider(combatSec, 'Angulo', 45, 240, 5, combat.arcDeg, 'g', (v) => {
-      combat.arcDeg = v;
-    });
-    makeSlider(combatSec, 'Cooldown', 0.1, 1.2, 0.02, combat.cooldown, 's', (v) => {
-      combat.cooldown = v;
-    });
-
-    const dRow = makeRow();
-    dRow.append(
-      makeBtn('Ir p/ Boneco', '#2a2238', '#a78bfa', '#e9d5ff', () => {
-        const spot = this.landmark?.getDummySpot?.();
-        if (!spot) return;
-        const len = Math.hypot(spot.x, spot.z) || 1;
-        teleportTo(spot.x - (spot.x / len) * 2.35, spot.z - (spot.z / len) * 2.35, spot);
-      }),
-      makeBtn('Reset Boneco', '#2f2618', '#fbbf24', '#fef3c7', () => {
-        this.landmark?.resetDummy?.(false);
-      })
-    );
-    combatSec.appendChild(dRow);
-
-    const dStatRow = makeRow('6px', '6px');
-    dStatRow.append(
-      makeBtn('Zerar Placar', '#252f38', '#94a3b8', '#e2e8f0', () => {
-        this.landmark?.resetDummyStats?.();
-      })
-    );
-    combatSec.appendChild(dStatRow);
-
-    this._modDummyStatsEl = document.createElement('div');
-    Object.assign(this._modDummyStatsEl.style, {
-      padding: '6px 8px',
-      borderRadius: '6px',
-      background: 'rgba(20, 28, 32, 0.9)',
-      border: '1px solid #334155',
-      fontSize: '11px',
-      color: '#cbd5e1',
-      lineHeight: '1.45',
-    });
-    this._modDummyStatsEl.textContent = 'HP: -- | Golpes: 0 | DPS: 0';
-    combatSec.appendChild(this._modDummyStatsEl);
+    this._modDummyStatsEl = null;
+    this._modDamageSlider = null;
 
     // Secao: Mundo e Testes
-    const worldSec = makeSection('Mundo & Testes', '#38bdf8');
+    const worldSec = makeSection('Mundo & Seed', '#38bdf8');
     const seedRow = makeRow();
     const seedInput = document.createElement('input');
     seedInput.type = 'number';
@@ -600,28 +536,6 @@ export class Game {
     );
     worldSec.appendChild(seedActions);
 
-    const warmRow = makeRow();
-    warmRow.append(
-      makeBtn('Calor 100%', '#3b1d12', '#fb923c', '#ffedd5', () => {
-        this.worldObjectives?.setWarmth?.(100);
-      }),
-      makeBtn('Frio 10%', '#0c2a42', '#38bdf8', '#e0f2fe', () => {
-        this.worldObjectives?.setWarmth?.(10);
-      })
-    );
-    worldSec.appendChild(warmRow);
-
-    const poiRow = makeRow();
-    poiRow.append(
-      makeBtn('Acender POIs', '#1a3a22', '#4ade80', '#dcfce7', () => {
-        this.worldObjectives?.setAllPoisLit?.(true);
-      }),
-      makeBtn('Apagar POIs', '#332222', '#f87171', '#fee2e2', () => {
-        this.worldObjectives?.setAllPoisLit?.(false);
-      })
-    );
-    worldSec.appendChild(poiRow);
-
     const tpRow = makeRow('6px', '0px');
     tpRow.append(
       makeBtn('Spawn', '#1e293b', '#64748b', '#e2e8f0', () => {
@@ -632,104 +546,26 @@ export class Game {
         const cz = Number.isFinite(this.props?.cabinSpot?.z) ? this.props.cabinSpot.z : -34;
         const len = Math.hypot(cx, cz) || 1;
         teleportTo(cx - (cx / len) * 5.8, cz - (cz / len) * 5.8, { x: cx, z: cz });
-      }),
-      makeBtn('Prox. POI', '#1e293b', '#64748b', '#e2e8f0', () => {
-        const poi = this.worldObjectives?.getNextUnlitPoi?.(this.player.position);
-        if (!poi) return;
-        const len = Math.hypot(poi.pos.x, poi.pos.z) || 1;
-        teleportTo(poi.pos.x - (poi.pos.x / len) * 3.0, poi.pos.z - (poi.pos.z / len) * 3.0, poi.pos);
       })
     );
     worldSec.appendChild(tpRow);
 
-    // Secao: Equipamentos (Espadas & Escudos)
-    const equipSec = makeSection('Equipamentos (Q / E)', '#fbbf24');
-    this._modEquipLabelEl = document.createElement('div');
-    Object.assign(this._modEquipLabelEl.style, {
-      fontSize: '10px',
-      color: '#cbd5e1',
-      marginBottom: '6px',
-      lineHeight: '1.35',
-    });
-    equipSec.appendChild(this._modEquipLabelEl);
+    this._modEquipLabelEl = null;
+    this._modSwordBtns = null;
+    this._modShieldBtns = null;
 
-    const tierLabels = { wood: 'Mad.', iron: 'Ferro', steel: 'Aço', legend: 'Lend.' };
-    const swordLbl = document.createElement('div');
-    swordLbl.textContent = 'Espada [Q]:';
-    Object.assign(swordLbl.style, { fontSize: '10px', color: '#94a3b8', marginBottom: '3px' });
-    equipSec.appendChild(swordLbl);
-    const swordRow = makeRow('4px', '6px');
-    this._modSwordBtns = {};
-    for (const tier of WEAPON_TIERS) {
-      const btn = makeBtn(tierLabels[tier], '#1e293b', '#475569', '#e2e8f0', async () => {
-        const def = await this.player.loadWeaponTier('right', tier);
-        if (def) {
-          this.audio?.equip?.();
-          this._showEquipToast(`${def.name} (${def.damage} dano)`);
-        }
-      });
-      btn.style.padding = '4px 2px';
-      btn.style.fontSize = '10px';
-      this._modSwordBtns[tier] = btn;
-      swordRow.appendChild(btn);
-    }
-    equipSec.appendChild(swordRow);
-
-    const shieldLbl = document.createElement('div');
-    shieldLbl.textContent = 'Escudo [E]:';
-    Object.assign(shieldLbl.style, { fontSize: '10px', color: '#94a3b8', marginBottom: '3px' });
-    equipSec.appendChild(shieldLbl);
-    const shieldRow = makeRow('4px', '4px');
-    this._modShieldBtns = {};
-    for (const tier of WEAPON_TIERS) {
-      const btn = makeBtn(tierLabels[tier], '#1e293b', '#475569', '#e2e8f0', async () => {
-        const def = await this.player.loadWeaponTier('left', tier);
-        if (def) {
-          this.audio?.equip?.();
-          this._showEquipToast(def.name);
-        }
-      });
-      btn.style.padding = '4px 2px';
-      btn.style.fontSize = '10px';
-      this._modShieldBtns[tier] = btn;
-      shieldRow.appendChild(btn);
-    }
-    const unequipShieldBtn = makeBtn('×', '#331e1e', '#ef4444', '#fca5a5', () => {
-      this.player.unequipSlot('left');
-      this.audio?.equip?.();
-      this._showEquipToast('Escudo guardado');
-    });
-    unequipShieldBtn.style.flex = '0 0 24px';
-    unequipShieldBtn.style.padding = '4px 0';
-    unequipShieldBtn.title = 'Remover escudo';
-    shieldRow.appendChild(unequipShieldBtn);
-    equipSec.appendChild(shieldRow);
-
-    // Secao: Preview de Animações Mixamo
-    const animSec = makeSection('Animações (Preview)', '#c084fc');
-    const animList = [
-      ['idle', 'Idle'], ['combatIdle', 'Combat'], ['combatIdleLong', 'Long'],
-      ['walk', 'Walk'], ['run', 'Run'], ['runStop', 'Stop'],
-      ['jump', 'Jump'], ['roll', 'Roll (C)'], ['rollRun', 'RollRun'],
-      ['slash', 'Slash'], ['slash2', 'Slash2'], ['attack', 'Attack'],
-      ['impact', 'Impact'], ['impact2', 'Impact2'],
-    ];
-    const animGrid = document.createElement('div');
-    Object.assign(animGrid.style, {
+    // Secao: Preview de Animações reais do GLB
+    const animSec = makeSection('Animações (GLB atual)', '#c084fc');
+    animSec.style.gridColumn = '1 / -1';
+    this._modAnimGrid = document.createElement('div');
+    Object.assign(this._modAnimGrid.style, {
       display: 'grid',
-      gridTemplateColumns: 'repeat(3, 1fr)',
-      gap: '4px',
+      gridTemplateColumns: 'repeat(auto-fill, minmax(112px, 1fr))',
+      gap: '5px',
     });
-    for (const [state, label] of animList) {
-      const btn = makeBtn(label, '#231b30', '#6d28d9', '#e9d5ff', () => {
-        const ok = this.player.previewAnimation?.(state);
-        if (!ok) this._showEquipToast(`Clipe não encontrado: ${state}`);
-      });
-      btn.style.padding = '4px 2px';
-      btn.style.fontSize = '10px';
-      animGrid.appendChild(btn);
-    }
-    animSec.appendChild(animGrid);
+    animSec.appendChild(this._modAnimGrid);
+    this._makeModBtn = makeBtn;
+    this._rebuildAnimPreviewGrid();
 
     // Secao: Jogador
     const playerSec = makeSection('Jogador (Teste)', '#a3e635');
@@ -740,6 +576,32 @@ export class Game {
     makeSlider(playerSec, 'Pulo', 0.5, 2.5, 0.1, 1.0, 'x', (v) => {
       this.settings.player.jumpSpeed = baseJump * v;
     });
+  }
+
+  _rebuildAnimPreviewGrid() {
+    if (!this._modAnimGrid || !this._makeModBtn) return;
+    this._modAnimGrid.innerHTML = '';
+    const actions = this.player?.actions || {};
+    const keys = Object.keys(actions);
+    if (keys.length === 0) {
+      const empty = document.createElement('div');
+      empty.textContent = 'Carregando clipes do GLB...';
+      empty.style.color = '#94a3b8';
+      empty.style.fontSize = '11px';
+      this._modAnimGrid.appendChild(empty);
+      return;
+    }
+    for (const slot of keys) {
+      const label = actions[slot]?.name || slot;
+      const btn = this._makeModBtn(label, '#231b30', '#6d28d9', '#e9d5ff', () => {
+        const ok = this.player.previewAnimation?.(slot);
+        if (!ok) this._showEquipToast(`Clipe não encontrado: ${label}`);
+      });
+      btn.style.padding = '5px 4px';
+      btn.style.fontSize = '10px';
+      btn.title = `${slot} -> ${label}`;
+      this._modAnimGrid.appendChild(btn);
+    }
   }
 
   _updateModMenuStats() {
@@ -848,8 +710,7 @@ export class Game {
         document.exitPointerLock();
       }
       if (this._modMenuOpen) {
-        this._updateModMenuStats();
-        this._syncModEquipUi();
+        this._rebuildAnimPreviewGrid();
       }
     }
   }
@@ -1044,9 +905,7 @@ export class Game {
       this.audio?.swordSwing?.();
     }
     const atkHit = this.player.consumeAttackHit?.();
-    this.skeletons.update(dt, this.sky._nightFactor ?? 0, this.audio);
     if (atkHit) {
-      if (this.skeletons.hit(atkHit)) this.audio?.woodHit?.(1.2);
       const res = this.landmark.hitDummy(
         atkHit.origin,
         atkHit.forwardX,
@@ -1062,12 +921,9 @@ export class Game {
       }
     }
     this._updateModMenuStats();
-    this.vigil = this.vigil || new Vigil(this);
-    this.vigil.update(dt);
     this._updateFeedback(dt);
     this.playerCamera.update(dt, this.player, this.input, this.terrain);
     this._updateCameraHud();
-    this._updateCompassHud();
     this._updateSunFollow();
     this._updateFps();
     this._updateWindEffects(dt);
