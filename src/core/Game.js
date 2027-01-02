@@ -1081,18 +1081,69 @@ export class Game {
     this._compassEl.textContent = `${cardinal} ·${Math.round(deg)}°`;
   }
 
-  _getFireProximity() {
+  _getFireAudioState() {
     const px = this.player.position.x;
     const pz = this.player.position.z;
-    let minDist = Math.hypot(px - 0, pz - -15); // Fogueira do spawn
+    let bestX = 0;
+    let bestZ = -15;
+    let minDist = Math.hypot(px - bestX, pz - bestZ); // Fogueira do spawn
     if (this.worldObjectives?.pois) {
       for (const p of this.worldObjectives.pois) {
         if (!p.lit) continue;
         const d = Math.hypot(px - p.pos.x, pz - p.pos.z);
-        if (d < minDist) minDist = d;
+        if (d < minDist) {
+          minDist = d;
+          bestX = p.pos.x;
+          bestZ = p.pos.z;
+        }
       }
     }
-    return THREE.MathUtils.clamp(1 - minDist / 16, 0, 1);
+    const proximity = THREE.MathUtils.clamp(1 - minDist / 16, 0, 1);
+    let pan = 0;
+    if (minDist > 0.2 && this.camera) {
+      const dx = (bestX - px) / minDist;
+      const dz = (bestZ - pz) / minDist;
+      const yaw = this.camera.rotation.y || 0;
+      // Vetor "direita" da câmera no plano XZ
+      const rx = Math.cos(yaw);
+      const rz = -Math.sin(yaw);
+      pan = THREE.MathUtils.clamp(dx * rx + dz * rz, -1, 1);
+    }
+    return { proximity, pan };
+  }
+
+  _getWaterAudioState() {
+    const px = this.player.position.x;
+    const pz = this.player.position.z;
+    const distFromCenter = Math.hypot(px, pz);
+    const shoreRadius = 236;
+    const distToShore = Math.max(0, shoreRadius - distFromCenter);
+    const proximity = THREE.MathUtils.clamp(1 - distToShore / 58, 0, 1);
+    let pan = 0;
+    if (distFromCenter > 1 && this.camera) {
+      const dx = px / distFromCenter;
+      const dz = pz / distFromCenter;
+      const yaw = this.camera.rotation.y || 0;
+      const rx = Math.cos(yaw);
+      const rz = -Math.sin(yaw);
+      pan = THREE.MathUtils.clamp(dx * rx + dz * rz, -1, 1);
+    }
+    return { proximity, pan };
+  }
+
+  _getSurfaceType(x, y, z, ground) {
+    // Água rasa na borda da ilha
+    if (Math.hypot(x, z) > 234 || y < -1.2) return 'water';
+    // Superfície elevada (ponte, plataforma, cabana, pedra)
+    if (y > ground + 0.08) return 'wood';
+    // Neve nas partes altas
+    const snowHeight = this.settings.terrain?.snowHeight ?? 37;
+    if (y >= snowHeight - 4) return 'snow';
+    // Pedra em encostas íngremes ou montanhas
+    if (y > 24 || this.terrain.getNormal(x, z).y < 0.82) return 'stone';
+    // Trilha de terra
+    if (this.terrain.getTrailFactor && this.terrain.getTrailFactor(x, z) > 0.35) return 'dirt';
+    return 'grass';
   }
 
   _updateCycle(dt = 0.016) {
@@ -1186,22 +1237,32 @@ export class Game {
     const p = this.player;
     const { x, y, z } = p.position;
     const ground = this.terrain.getHeight(x, z);
-    const stone = y > ground + 0.08 || y > 24 || this.terrain.getNormal(x, z).y < 0.82;
+    const surface = this._getSurfaceType(x, y, z, ground);
+    const stone = surface === 'stone' || surface === 'wood';
     const speed = Math.hypot(p.velocity.x, p.velocity.z);
     const side = Math.sign(Math.sin(p.walkCycle));
 
     if (p.grounded && !this._wasGrounded) {
-      this.audio.step(stone, 1.5);
+      this.audio.step(surface, 1.5);
       this.dust.emit(p.position, stone, 10, 2.2);
     } else if (p.grounded && speed > 0.8 && side !== this._lastStep) {
-      this.audio.step(stone);
+      this.audio.step(surface);
       if (speed > this.settings.player.walkSpeed * 1.2) this.dust.emit(p.position, stone, 3, 0.9);
     }
     this._lastStep = side;
     this._wasGrounded = p.grounded;
 
+    const fireAudio = this._getFireAudioState();
+    const waterAudio = this._getWaterAudioState();
+    const altitude = THREE.MathUtils.clamp((y - 6) / 36, 0, 1);
+
     this.dust.update(dt);
-    this.audio.update(dt, this.elapsed, p.windStrength, this._getFireProximity());
+    this.audio.update(dt, this.elapsed, p.windStrength, fireAudio.proximity, {
+      firePan: fireAudio.pan,
+      waterProximity: waterAudio.proximity,
+      waterPan: waterAudio.pan,
+      altitude,
+    });
     this.ocean.update(this.elapsed);
     this.landmark.update(this.elapsed, dt, this.camera);
     this.props.update(this.elapsed, dt, this.sky.currentSunDir?.y ?? Math.sin(this.sky.time));
