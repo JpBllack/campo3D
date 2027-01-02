@@ -11,36 +11,55 @@ const DUMMY_POS = { x: 4.0, z: -6.8 };
 
 function mergeColoredGeometries(parts) {
   let totalVerts = 0;
+  let totalIndices = 0;
   const prepared = [];
 
   for (const part of parts) {
-    const geom = part.geometry.index ? part.geometry.toNonIndexed() : part.geometry.clone();
+    const geom = part.geometry.clone();
     if (part.matrix) geom.applyMatrix4(part.matrix);
-    geom.computeVertexNormals();
+    if (!geom.attributes.normal) geom.computeVertexNormals();
 
-    const pos = geom.attributes.position;
-    totalVerts += pos.count;
-    prepared.push({ geom, color: part.color });
+    const vertCount = geom.attributes.position.count;
+    const idxCount = geom.index ? geom.index.count : vertCount;
+    totalVerts += vertCount;
+    totalIndices += idxCount;
+    prepared.push({ geom, color: part.color, vertCount, idxCount });
   }
 
   const positions = new Float32Array(totalVerts * 3);
   const normals = new Float32Array(totalVerts * 3);
   const colors = new Float32Array(totalVerts * 3);
+  const indices = totalVerts > 65535 ? new Uint32Array(totalIndices) : new Uint16Array(totalIndices);
 
-  let offset = 0;
-  for (const { geom, color } of prepared) {
+  let vOffset = 0;
+  let fOffset = 0;
+  let iOffset = 0;
+  for (const { geom, color, vertCount, idxCount } of prepared) {
     const pos = geom.attributes.position.array;
     const norm = geom.attributes.normal.array;
-    positions.set(pos, offset);
-    normals.set(norm, offset);
+    positions.set(pos, fOffset);
+    normals.set(norm, fOffset);
 
     for (let i = 0; i < pos.length; i += 3) {
-      colors[offset + i] = color.r;
-      colors[offset + i + 1] = color.g;
-      colors[offset + i + 2] = color.b;
+      colors[fOffset + i] = color.r;
+      colors[fOffset + i + 1] = color.g;
+      colors[fOffset + i + 2] = color.b;
     }
 
-    offset += pos.length;
+    if (geom.index) {
+      const srcIdx = geom.index.array;
+      for (let i = 0; i < idxCount; i++) {
+        indices[iOffset + i] = srcIdx[i] + vOffset;
+      }
+    } else {
+      for (let i = 0; i < idxCount; i++) {
+        indices[iOffset + i] = vOffset + i;
+      }
+    }
+
+    vOffset += vertCount;
+    fOffset += pos.length;
+    iOffset += idxCount;
     geom.dispose();
   }
 
@@ -48,7 +67,127 @@ function mergeColoredGeometries(parts) {
   merged.setAttribute('position', new THREE.BufferAttribute(positions, 3));
   merged.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
   merged.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  merged.setIndex(new THREE.BufferAttribute(indices, 1));
   return merged;
+}
+
+const _lodCamPos = new THREE.Vector3();
+
+function attachBoxLOD(lod, bounds, levels, hyst = 10) {
+  let currentLevel = 0;
+  for (let i = 0; i < levels.length; i++) {
+    levels[i].obj.visible = i === 0;
+    lod.add(levels[i].obj);
+  }
+  const minX = bounds.minX;
+  const maxX = bounds.maxX;
+  const minZ = bounds.minZ;
+  const maxZ = bounds.maxZ;
+  lod.autoUpdate = true;
+  lod.update = (camera) => {
+    _lodCamPos.setFromMatrixPosition(camera.matrixWorld);
+    const cx = Math.max(minX, Math.min(_lodCamPos.x, maxX));
+    const cz = Math.max(minZ, Math.min(_lodCamPos.z, maxZ));
+    const dist = Math.hypot(_lodCamPos.x - cx, _lodCamPos.z - cz);
+    let next = currentLevel;
+    while (next > 0 && dist < levels[next].dist - hyst) next--;
+    while (next < levels.length - 1 && dist >= levels[next + 1].dist + hyst) next++;
+    if (next !== currentLevel) {
+      levels[currentLevel].obj.visible = false;
+      levels[next].obj.visible = true;
+      currentLevel = next;
+    }
+  };
+}
+
+function createCrossedImpostorGeo(width, height, centerY, uMin, uMax) {
+  const hw = width * 0.5;
+  const hh = height * 0.5;
+  const y0 = centerY - hh;
+  const y1 = centerY + hh;
+  // 4 outward-facing FrontSide quads (no DoubleSide backface normal inversion)
+  const positions = new Float32Array([
+    -hw, y0, 0,   hw, y0, 0,   hw, y1, 0,  -hw, y1, 0,
+     hw, y0, 0,  -hw, y0, 0,  -hw, y1, 0,   hw, y1, 0,
+     0, y0, hw,   0, y0, -hw,  0, y1, -hw,  0, y1, hw,
+     0, y0, -hw,  0, y0, hw,   0, y1, hw,   0, y1, -hw,
+  ]);
+  const normals = new Float32Array([
+     0, 0.55,  0.835,   0, 0.55,  0.835,   0, 0.55,  0.835,   0, 0.55,  0.835,
+     0, 0.55, -0.835,   0, 0.55, -0.835,   0, 0.55, -0.835,   0, 0.55, -0.835,
+     0.835, 0.55, 0,    0.835, 0.55, 0,    0.835, 0.55, 0,    0.835, 0.55, 0,
+    -0.835, 0.55, 0,   -0.835, 0.55, 0,   -0.835, 0.55, 0,   -0.835, 0.55, 0,
+  ]);
+  const uvs = new Float32Array([
+    uMin, 0,  uMax, 0,  uMax, 1,  uMin, 1,
+    uMax, 0,  uMin, 0,  uMin, 1,  uMax, 1,
+    uMin, 0,  uMax, 0,  uMax, 1,  uMin, 1,
+    uMax, 0,  uMin, 0,  uMin, 1,  uMax, 1,
+  ]);
+  const indices = new Uint16Array([
+     0,  1,  2,   0,  2,  3,
+     4,  5,  6,   4,  6,  7,
+     8,  9, 10,   8, 10, 11,
+    12, 13, 14,  12, 14, 15,
+  ]);
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+  geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  geo.setIndex(new THREE.BufferAttribute(indices, 1));
+  return geo;
+}
+
+function buildTreeImpostorAtlas() {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d');
+  ctx.clearRect(0, 0, 256, 128);
+
+  // Left half (0..128): layered pine crown silhouette (neutral tones for instanceColor tint)
+  const pineTiers = [
+    { yTop: 4, yBot: 42, hw: 24, shade: '#ffffff' },
+    { yTop: 26, yBot: 68, hw: 36, shade: '#ececec' },
+    { yTop: 50, yBot: 94, hw: 47, shade: '#d4d4d4' },
+    { yTop: 74, yBot: 122, hw: 56, shade: '#bdbdbd' },
+  ];
+  for (const t of pineTiers) {
+    ctx.fillStyle = t.shade;
+    ctx.beginPath();
+    ctx.moveTo(64, t.yTop);
+    ctx.lineTo(64 + t.hw, t.yBot);
+    ctx.lineTo(64 + t.hw * 0.45, t.yBot - 5);
+    ctx.lineTo(64, t.yBot + 2);
+    ctx.lineTo(64 - t.hw * 0.45, t.yBot - 5);
+    ctx.lineTo(64 - t.hw, t.yBot);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  // Right half (128..256): clustered oak crown silhouette (neutral tones for instanceColor tint)
+  const oakLobes = [
+    [192, 46, 36, '#f4f4f4'],
+    [164, 62, 28, '#dcdcdc'],
+    [220, 62, 28, '#e6e6e6'],
+    [176, 84, 27, '#c7c7c7'],
+    [208, 84, 27, '#d2d2d2'],
+    [192, 74, 30, '#e2e2e2'],
+  ];
+  for (const [cx, cy, r, shade] of oakLobes) {
+    ctx.fillStyle = shade;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 1;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.needsUpdate = true;
+  return tex;
 }
 
 function sampleCatmullRom2D(points, samplesPerSpan = 8) {
@@ -91,9 +230,7 @@ export class Props {
     this._postColliders = [];
 
     this._flowerEntries = [];
-    this._flowerMeshes = [];
     this._mushroomEntries = [];
-    this._mushroomMeshes = [];
 
     this.cabinSpot = this._findCabinSpot();
     this._buildProceduralTrail();
@@ -248,19 +385,19 @@ export class Props {
       currentY += h * 0.44;
     }
 
-    const lowTrunk = new THREE.CylinderGeometry(0.16, 0.32, 3.0, 5);
-    lowParts.push({
+    const lowTrunk = new THREE.CylinderGeometry(0.16, 0.32, 3.0, 4);
+    const lowTrunkGeo = mergeColoredGeometries([{
       geometry: lowTrunk,
       matrix: new THREE.Matrix4().makeTranslation(0, 1.0, 0),
-      color: new THREE.Color(0x563924),
-    });
+      color: new THREE.Color(0x5c3e27),
+    }]);
     lowTrunk.dispose();
 
     const lowCone1 = new THREE.ConeGeometry(2.1, 4.2, 6, 1);
     lowParts.push({
       geometry: lowCone1,
       matrix: new THREE.Matrix4().makeTranslation(0, 3.7, 0),
-      color: new THREE.Color(0x216236),
+      color: new THREE.Color(0.72, 0.72, 0.72),
     });
     lowCone1.dispose();
 
@@ -268,14 +405,15 @@ export class Props {
     lowParts.push({
       geometry: lowCone2,
       matrix: new THREE.Matrix4().makeTranslation(0, 5.9, 0),
-      color: new THREE.Color(0x378542),
+      color: new THREE.Color(0.98, 0.98, 0.98),
     });
     lowCone2.dispose();
 
     return {
       trunkGeo: mergeColoredGeometries(trunkParts),
       crownGeo: mergeColoredGeometries(crownParts),
-      lowGeo: mergeColoredGeometries(lowParts),
+      lowTrunkGeo,
+      lowCrownGeo: mergeColoredGeometries(lowParts),
       height: currentY + 1.4,
     };
   }
@@ -327,12 +465,12 @@ export class Props {
     }
     lobeGeom.dispose();
 
-    const lowTrunk = new THREE.CylinderGeometry(0.24, 0.42, 3.2, 5);
-    lowParts.push({
+    const lowTrunk = new THREE.CylinderGeometry(0.24, 0.42, 3.2, 4);
+    const lowTrunkGeo = mergeColoredGeometries([{
       geometry: lowTrunk,
       matrix: new THREE.Matrix4().makeTranslation(0, 1.1, 0),
-      color: new THREE.Color(0x614029),
-    });
+      color: new THREE.Color(0x64422a),
+    }]);
     lowTrunk.dispose();
 
     const lowCrown = new THREE.IcosahedronGeometry(2.35, 0);
@@ -343,14 +481,15 @@ export class Props {
         new THREE.Quaternion(),
         new THREE.Vector3(1.12, 0.84, 1.08)
       ),
-      color: new THREE.Color(0x4b9d3b),
+      color: new THREE.Color(0.95, 0.95, 0.95),
     });
     lowCrown.dispose();
 
     return {
       trunkGeo: mergeColoredGeometries(trunkParts),
       crownGeo: mergeColoredGeometries(crownParts),
-      lowGeo: mergeColoredGeometries(lowParts),
+      lowTrunkGeo,
+      lowCrownGeo: mergeColoredGeometries(lowParts),
       height: crownCenterY + 2.2,
     };
   }
@@ -395,6 +534,10 @@ export class Props {
         key,
         centerX: cx * 116,
         centerZ: cz * 116,
+        minX: Infinity,
+        maxX: -Infinity,
+        minZ: Infinity,
+        maxZ: -Infinity,
         pines: [[], []],
         oaks: [],
         rocks: [[], [], []],
@@ -466,6 +609,10 @@ export class Props {
         const tpl = isPine ? pineTemplates[variantIdx] : oakTemplate;
 
         const ch = this._getOrCreateChunk(chunkMap, this._chunkKey(x, z));
+        if (x < ch.minX) ch.minX = x;
+        if (x > ch.maxX) ch.maxX = x;
+        if (z < ch.minZ) ch.minZ = z;
+        if (z > ch.maxZ) ch.maxZ = z;
         dummy.position.set(x - ch.centerX, y, z - ch.centerZ);
         dummy.rotation.set(0, rotY, 0);
         dummy.scale.setScalar(scale);
@@ -512,78 +659,98 @@ export class Props {
     const trunkMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.92, flatShading: true });
     const pineCrownMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.88, flatShading: true });
     const oakCrownMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.86, flatShading: false });
-    const lowMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.94, flatShading: true });
+    const lowTrunkMat = trunkMat;
+    const lowCrownMat = pineCrownMat;
+
+    const impostorAtlas = buildTreeImpostorAtlas();
+    const impostorCrownMat = new THREE.MeshStandardMaterial({
+      map: impostorAtlas,
+      alphaTest: 0.45,
+      roughness: 0.9,
+      side: THREE.FrontSide,
+    });
+    const pineImpostorGeo = createCrossedImpostorGeo(4.6, 6.4, 4.9, 0.0, 0.5);
+    const oakImpostorGeo = createCrossedImpostorGeo(5.4, 4.8, 3.85, 0.5, 1.0);
+
+    const buildTreeSet = (items, tpl, crownMat, impostorGeo, nearGroup, midGroup, farGroup) => {
+      const trunks = new THREE.InstancedMesh(tpl.trunkGeo, trunkMat, items.length);
+      const crowns = new THREE.InstancedMesh(tpl.crownGeo, crownMat, items.length);
+      const lowTrunks = new THREE.InstancedMesh(tpl.lowTrunkGeo, lowTrunkMat, items.length);
+      const lowCrowns = new THREE.InstancedMesh(tpl.lowCrownGeo, lowCrownMat, items.length);
+      const impTrunks = new THREE.InstancedMesh(tpl.lowTrunkGeo, lowTrunkMat, items.length);
+      const impCrowns = new THREE.InstancedMesh(impostorGeo, impostorCrownMat, items.length);
+
+      for (let i = 0; i < items.length; i++) {
+        const it = items[i];
+        trunks.setMatrixAt(i, it.matrix);
+        trunks.setColorAt(i, it.trunkTint);
+        crowns.setMatrixAt(i, it.matrix);
+        crowns.setColorAt(i, it.crownColor);
+
+        lowTrunks.setMatrixAt(i, it.matrix);
+        lowTrunks.setColorAt(i, it.trunkTint);
+        lowCrowns.setMatrixAt(i, it.matrix);
+        lowCrowns.setColorAt(i, it.crownColor);
+
+        impTrunks.setMatrixAt(i, it.matrix);
+        impTrunks.setColorAt(i, it.trunkTint);
+        impCrowns.setMatrixAt(i, it.matrix);
+        impCrowns.setColorAt(i, it.crownColor);
+
+        it.rec.slots.push(
+          { mesh: trunks, index: i },
+          { mesh: crowns, index: i },
+          { mesh: lowTrunks, index: i },
+          { mesh: lowCrowns, index: i },
+          { mesh: impTrunks, index: i },
+          { mesh: impCrowns, index: i }
+        );
+      }
+      trunks.castShadow = trunks.receiveShadow = true;
+      crowns.castShadow = crowns.receiveShadow = true;
+      lowTrunks.castShadow = false;
+      lowTrunks.receiveShadow = true;
+      lowCrowns.castShadow = false;
+      lowCrowns.receiveShadow = true;
+      impTrunks.castShadow = false;
+      impTrunks.receiveShadow = false;
+      impCrowns.castShadow = false;
+      impCrowns.receiveShadow = false;
+
+      trunks.computeBoundingSphere();
+      crowns.computeBoundingSphere();
+      lowTrunks.computeBoundingSphere();
+      lowCrowns.computeBoundingSphere();
+      impTrunks.computeBoundingSphere();
+      impCrowns.computeBoundingSphere();
+
+      nearGroup.add(trunks, crowns);
+      midGroup.add(lowTrunks, lowCrowns);
+      farGroup.add(impTrunks, impCrowns);
+    };
 
     for (const ch of chunkMap.values()) {
       const lod = new THREE.LOD();
       lod.position.set(ch.centerX, 0, ch.centerZ);
       const nearGroup = new THREE.Group();
+      const midGroup = new THREE.Group();
       const farGroup = new THREE.Group();
 
       pineTemplates.forEach((tpl, vi) => {
         const items = ch.pines[vi];
         if (items.length === 0) return;
-
-        const trunks = new THREE.InstancedMesh(tpl.trunkGeo, trunkMat, items.length);
-        const crowns = new THREE.InstancedMesh(tpl.crownGeo, pineCrownMat, items.length);
-        const lows = new THREE.InstancedMesh(tpl.lowGeo, lowMat, items.length);
-
-        for (let i = 0; i < items.length; i++) {
-          const it = items[i];
-          trunks.setMatrixAt(i, it.matrix);
-          trunks.setColorAt(i, it.trunkTint);
-          crowns.setMatrixAt(i, it.matrix);
-          crowns.setColorAt(i, it.crownColor);
-          lows.setMatrixAt(i, it.matrix);
-          it.rec.slots.push(
-            { mesh: trunks, index: i },
-            { mesh: crowns, index: i },
-            { mesh: lows, index: i }
-          );
-        }
-        trunks.castShadow = trunks.receiveShadow = true;
-        crowns.castShadow = crowns.receiveShadow = true;
-        lows.castShadow = false;
-        lows.receiveShadow = true;
-        trunks.computeBoundingSphere();
-        crowns.computeBoundingSphere();
-        lows.computeBoundingSphere();
-        nearGroup.add(trunks, crowns);
-        farGroup.add(lows);
+        buildTreeSet(items, tpl, pineCrownMat, pineImpostorGeo, nearGroup, midGroup, farGroup);
       });
 
       if (ch.oaks.length > 0) {
-        const items = ch.oaks;
-        const trunks = new THREE.InstancedMesh(oakTemplate.trunkGeo, trunkMat, items.length);
-        const crowns = new THREE.InstancedMesh(oakTemplate.crownGeo, oakCrownMat, items.length);
-        const lows = new THREE.InstancedMesh(oakTemplate.lowGeo, lowMat, items.length);
-
-        for (let i = 0; i < items.length; i++) {
-          const it = items[i];
-          trunks.setMatrixAt(i, it.matrix);
-          trunks.setColorAt(i, it.trunkTint);
-          crowns.setMatrixAt(i, it.matrix);
-          crowns.setColorAt(i, it.crownColor);
-          lows.setMatrixAt(i, it.matrix);
-          it.rec.slots.push(
-            { mesh: trunks, index: i },
-            { mesh: crowns, index: i },
-            { mesh: lows, index: i }
-          );
-        }
-        trunks.castShadow = trunks.receiveShadow = true;
-        crowns.castShadow = crowns.receiveShadow = true;
-        lows.castShadow = false;
-        lows.receiveShadow = true;
-        trunks.computeBoundingSphere();
-        crowns.computeBoundingSphere();
-        lows.computeBoundingSphere();
-        nearGroup.add(trunks, crowns);
-        farGroup.add(lows);
+        buildTreeSet(ch.oaks, oakTemplate, oakCrownMat, oakImpostorGeo, nearGroup, midGroup, farGroup);
       }
 
-      lod.addLevel(nearGroup, 0);
-      lod.addLevel(farGroup, 155);
+      attachBoxLOD(lod, ch, [
+        { obj: nearGroup, dist: 0 },
+        { obj: midGroup, dist: 120 },
+        { obj: farGroup, dist: 185 },
+      ], 10);
       this.group.add(lod);
     }
   }
@@ -646,6 +813,10 @@ export class Props {
       this._tempBox.getSize(this._tempSize);
 
       const ch = this._getOrCreateChunk(chunkMap, this._chunkKey(x, z));
+      if (x < ch.minX) ch.minX = x;
+      if (x > ch.maxX) ch.maxX = x;
+      if (z < ch.minZ) ch.minZ = z;
+      if (z > ch.maxZ) ch.maxZ = z;
       dummy.position.set(pos.x - ch.centerX, pos.y, pos.z - ch.centerZ);
       dummy.rotation.copy(rot);
       dummy.scale.copy(scale);
@@ -679,6 +850,7 @@ export class Props {
       roughness: 0.92,
       flatShading: true,
     });
+    const rockFarMat = rockMat;
 
     for (const ch of chunkMap.values()) {
       const lod = new THREE.LOD();
@@ -704,7 +876,7 @@ export class Props {
       });
 
       if (allFar.length > 0) {
-        const lowInst = new THREE.InstancedMesh(this._rockLowGeo, rockMat, allFar.length);
+        const lowInst = new THREE.InstancedMesh(this._rockLowGeo, rockFarMat, allFar.length);
         for (let i = 0; i < allFar.length; i++) {
           const it = allFar[i];
           lowInst.setMatrixAt(i, it.matrix);
@@ -712,15 +884,24 @@ export class Props {
           it.rec.slots.push({ mesh: lowInst, index: i });
         }
         lowInst.castShadow = false;
-        lowInst.receiveShadow = true;
+        lowInst.receiveShadow = false;
         lowInst.computeBoundingSphere();
         farGroup.add(lowInst);
       }
 
-      lod.addLevel(nearGroup, 0);
-      lod.addLevel(farGroup, 165);
+      attachBoxLOD(lod, ch, [
+        { obj: nearGroup, dist: 0 },
+        { obj: farGroup, dist: 125 },
+      ], 10);
       this.group.add(lod);
     }
+  }
+
+  _smallChunkKey(x, z) {
+    const size = 76;
+    const cx = Math.max(-1, Math.min(1, Math.round(x / size)));
+    const cz = Math.max(-1, Math.min(1, Math.round(z / size)));
+    return `${cx},${cz}`;
   }
 
   _buildFlowers() {
@@ -728,27 +909,43 @@ export class Props {
     const rng = createSeededRandom(this.settings.seed + 1234);
     const snowLimit = this.settings.terrain.snowHeight - 11;
 
-    const greenParts = [];
-    const stemMat = new THREE.Matrix4().makeTranslation(0, 0.16, 0);
-    const stemGeo = new THREE.CylinderGeometry(0.017, 0.025, 0.48, 5);
-    greenParts.push({ geometry: stemGeo, matrix: stemMat, color: new THREE.Color(0x3a8c32) });
+    // Merge stem + leaves + fixed yellow center into a single vertex-colored mesh (saves 1 draw call per chunk)
+    const baseParts = [];
+    const stemGeo = new THREE.CylinderGeometry(0.017, 0.025, 0.48, 4, 1, true);
+    baseParts.push({
+      geometry: stemGeo,
+      matrix: new THREE.Matrix4().makeTranslation(0, 0.16, 0),
+      color: new THREE.Color(0x3a8c32),
+    });
     stemGeo.dispose();
 
-    const leafGeo = new THREE.SphereGeometry(0.062, 5, 4);
+    const leafGeo = new THREE.OctahedronGeometry(0.062, 0);
     for (const side of [-1, 1]) {
       const m = new THREE.Matrix4().compose(
         new THREE.Vector3(side * 0.058, 0.14, 0),
         new THREE.Quaternion().setFromEuler(new THREE.Euler(0.2, 0, side * -0.75)),
         new THREE.Vector3(1.4, 0.32, 0.65)
       );
-      greenParts.push({ geometry: leafGeo, matrix: m, color: new THREE.Color(0x4ea638) });
+      baseParts.push({ geometry: leafGeo, matrix: m, color: new THREE.Color(0x4ea638) });
     }
     leafGeo.dispose();
-    const stemGeometry = mergeColoredGeometries(greenParts);
-    const stemMaterial = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85 });
+
+    const centerGeo = new THREE.SphereGeometry(0.064, 5, 3);
+    baseParts.push({
+      geometry: centerGeo,
+      matrix: new THREE.Matrix4().compose(
+        new THREE.Vector3(0, 0.41, 0),
+        new THREE.Quaternion(),
+        new THREE.Vector3(1.0, 0.68, 1.0)
+      ),
+      color: new THREE.Color(0xffd24a),
+    });
+    centerGeo.dispose();
+    const baseGeometry = mergeColoredGeometries(baseParts);
+    const baseMaterial = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.78 });
 
     const petalParts = [];
-    const singlePetal = new THREE.SphereGeometry(0.11, 6, 5);
+    const singlePetal = new THREE.SphereGeometry(0.11, 4, 3);
     for (let p = 0; p < 5; p++) {
       const a = (p / 5) * Math.PI * 2;
       const pos = new THREE.Vector3(Math.cos(a) * 0.115, 0.39, Math.sin(a) * 0.115);
@@ -762,20 +959,17 @@ export class Props {
     }
     singlePetal.dispose();
     const petalGeometry = mergeColoredGeometries(petalParts);
-    const petalMaterial = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      roughness: 0.65,
-      side: THREE.DoubleSide,
-    });
+    const petalMaterial = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.65 });
 
-    const centerGeometry = new THREE.SphereGeometry(0.064, 6, 5);
-    centerGeometry.scale(1.0, 0.68, 1.0);
-    centerGeometry.translate(0, 0.41, 0);
-    const centerMaterial = new THREE.MeshStandardMaterial({ color: 0xffd24a, roughness: 0.55 });
+    // Far LOD blossom: matches petalMaterial lighting to eliminate brightness pop
+    const farGeometry = new THREE.IcosahedronGeometry(0.195, 0);
+    farGeometry.scale(1.0, 0.38, 1.0);
+    farGeometry.translate(0, 0.38, 0);
+    const farMaterial = petalMaterial;
 
-    const transforms = [];
-    const flowerColors = [];
     const palette = [0xf25c5c, 0x58a7f5, 0xfaf2e3, 0xc780e8, 0xffd84d, 0xff8fa3];
+    const chunkMap = new Map();
+    let totalCount = 0;
 
     const normal = new THREE.Vector3();
     const dummy = new THREE.Object3D();
@@ -783,7 +977,7 @@ export class Props {
     const tiltQuat = new THREE.Quaternion();
 
     let attempts = 0;
-    while (transforms.length < flowerCount && attempts < flowerCount * 8) {
+    while (totalCount < flowerCount && attempts < flowerCount * 8) {
       attempts++;
       const angle = rng() * Math.PI * 2;
       const r = 3.5 + Math.pow(rng(), 0.78) * 108;
@@ -799,7 +993,7 @@ export class Props {
       const patchSize = 3 + Math.floor(rng() * 3);
       const baseAngle = rng() * Math.PI * 2;
 
-      for (let f = 0; f < patchSize && transforms.length < flowerCount; f++) {
+      for (let f = 0; f < patchSize && totalCount < flowerCount; f++) {
         const fAngle = baseAngle + (f / patchSize) * Math.PI * 2 + (rng() - 0.5) * 0.55;
         const fDist = f === 0 ? rng() * 0.12 : 0.58 + rng() * 0.72;
         const x = cx + Math.cos(fAngle) * fDist;
@@ -813,39 +1007,79 @@ export class Props {
         if (Math.hypot(x - CAMPFIRE_POS.x, z - CAMPFIRE_POS.z) < 3.8 && rng() < 0.78) continue;
         if (Math.hypot(x - ARCH_POS.x, z - ARCH_POS.z) < 4.5 && rng() < 0.72) continue;
 
+        const key = this._smallChunkKey(x, z);
+        let ch = chunkMap.get(key);
+        if (!ch) {
+          const [kx, kz] = key.split(',').map(Number);
+          ch = { centerX: kx * 76, centerZ: kz * 76, minX: Infinity, maxX: -Infinity, minZ: Infinity, maxZ: -Infinity, items: [] };
+          chunkMap.set(key, ch);
+        }
+        if (x < ch.minX) ch.minX = x;
+        if (x > ch.maxX) ch.maxX = x;
+        if (z < ch.minZ) ch.minZ = z;
+        if (z > ch.maxZ) ch.maxZ = z;
+
         const scale = 0.9 + rng() * 0.46;
-        dummy.position.set(x, y - 0.035, z);
+        dummy.position.set(x - ch.centerX, y - 0.035, z - ch.centerZ);
         alignQuat.setFromUnitVectors(UP, normal);
         tiltQuat.setFromEuler(new THREE.Euler((rng() - 0.5) * 0.22, rng() * Math.PI * 2, (rng() - 0.5) * 0.22));
         dummy.quaternion.copy(alignQuat).multiply(tiltQuat);
         dummy.scale.setScalar(scale);
         dummy.updateMatrix();
 
-        const idx = transforms.length;
-        transforms.push(dummy.matrix.clone());
-        flowerColors.push(baseColor.clone().offsetHSL((rng() - 0.5) * 0.025, (rng() - 0.5) * 0.06, (rng() - 0.5) * 0.06));
-        this._flowerEntries.push({ x, z, index: idx });
+        const entry = { x, z, slots: [] };
+        this._flowerEntries.push(entry);
+        ch.items.push({
+          matrix: dummy.matrix.clone(),
+          color: baseColor.clone().offsetHSL((rng() - 0.5) * 0.025, (rng() - 0.5) * 0.06, (rng() - 0.5) * 0.06),
+          entry,
+        });
+        totalCount++;
       }
     }
 
-    const stems = new THREE.InstancedMesh(stemGeometry, stemMaterial, transforms.length);
-    const petals = new THREE.InstancedMesh(petalGeometry, petalMaterial, transforms.length);
-    const centers = new THREE.InstancedMesh(centerGeometry, centerMaterial, transforms.length);
+    for (const ch of chunkMap.values()) {
+      const n = ch.items.length;
+      if (n === 0) continue;
 
-    for (let i = 0; i < transforms.length; i++) {
-      stems.setMatrixAt(i, transforms[i]);
-      petals.setMatrixAt(i, transforms[i]);
-      petals.setColorAt(i, flowerColors[i]);
-      centers.setMatrixAt(i, transforms[i]);
+      const lod = new THREE.LOD();
+      lod.position.set(ch.centerX, 0, ch.centerZ);
+      const nearGroup = new THREE.Group();
+      const farGroup = new THREE.Group();
+
+      const bases = new THREE.InstancedMesh(baseGeometry, baseMaterial, n);
+      const petals = new THREE.InstancedMesh(petalGeometry, petalMaterial, n);
+      const farHeads = new THREE.InstancedMesh(farGeometry, farMaterial, n);
+
+      for (let i = 0; i < n; i++) {
+        const it = ch.items[i];
+        bases.setMatrixAt(i, it.matrix);
+        petals.setMatrixAt(i, it.matrix);
+        petals.setColorAt(i, it.color);
+        farHeads.setMatrixAt(i, it.matrix);
+        farHeads.setColorAt(i, it.color);
+        it.entry.slots.push(
+          { mesh: bases, index: i },
+          { mesh: petals, index: i },
+          { mesh: farHeads, index: i }
+        );
+      }
+
+      bases.receiveShadow = true;
+      petals.receiveShadow = true;
+      farHeads.receiveShadow = false;
+      bases.computeBoundingSphere();
+      petals.computeBoundingSphere();
+      farHeads.computeBoundingSphere();
+
+      nearGroup.add(bases, petals);
+      farGroup.add(farHeads);
+      attachBoxLOD(lod, ch, [
+        { obj: nearGroup, dist: 0 },
+        { obj: farGroup, dist: 88 },
+      ], 8);
+      this.group.add(lod);
     }
-
-    stems.receiveShadow = true;
-    petals.receiveShadow = true;
-    stems.computeBoundingSphere();
-    petals.computeBoundingSphere();
-    centers.computeBoundingSphere();
-    this._flowerMeshes = [stems, petals, centers];
-    this.group.add(stems, petals, centers);
   }
 
   _buildMushrooms() {
@@ -855,17 +1089,17 @@ export class Props {
     const rng = createSeededRandom(this.settings.seed + 4447);
     const snowLimit = this.settings.terrain.snowHeight - 10;
 
-    const stemGeo = new THREE.CylinderGeometry(0.05, 0.075, 0.26, 6);
+    const stemGeo = new THREE.CylinderGeometry(0.05, 0.075, 0.26, 5, 1, true);
     stemGeo.translate(0, 0.12, 0);
     const stemMat = new THREE.MeshStandardMaterial({ color: 0xf2e7cf, roughness: 0.88, flatShading: true });
 
-    const capGeo = new THREE.SphereGeometry(0.18, 7, 5, 0, Math.PI * 2, 0, Math.PI * 0.56);
+    const capGeo = new THREE.SphereGeometry(0.18, 6, 4, 0, Math.PI * 2, 0, Math.PI * 0.56);
     capGeo.scale(1.0, 0.72, 1.0);
     capGeo.translate(0, 0.21, 0);
     const capMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.72, flatShading: true });
 
     const dotParts = [];
-    const dotGeo = new THREE.SphereGeometry(0.028, 5, 4);
+    const dotGeo = new THREE.OctahedronGeometry(0.028, 0);
     const dotPositions = [
       [0.0, 0.30, 0.0],
       [0.095, 0.275, 0.04],
@@ -884,10 +1118,11 @@ export class Props {
     const spotsGeo = mergeColoredGeometries(dotParts);
     const spotsMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.75 });
 
-    const transforms = [];
-    const capColors = [];
-    const spotMatrices = [];
-    const spotOwnerIndex = [];
+    // Far LOD mushroom: low dome matching near cap silhouette and material
+    const farCapGeo = new THREE.SphereGeometry(0.18, 5, 3, 0, Math.PI * 2, 0, Math.PI * 0.56);
+    farCapGeo.scale(1.0, 0.72, 1.0);
+    farCapGeo.translate(0, 0.21, 0);
+    const farCapMat = capMat;
 
     const palette = [
       { hex: 0xd94336, spotted: true },
@@ -895,6 +1130,9 @@ export class Props {
       { hex: 0xdca53c, spotted: false },
       { hex: 0xb98d62, spotted: false },
     ];
+
+    const chunkMap = new Map();
+    let totalCount = 0;
 
     const normal = new THREE.Vector3();
     const dummy = new THREE.Object3D();
@@ -904,7 +1142,7 @@ export class Props {
     const anchorCount = Math.max(1, this.trees.length + this.rocks.length);
     let attempts = 0;
 
-    while (transforms.length < mushroomCount && attempts < mushroomCount * 8) {
+    while (totalCount < mushroomCount && attempts < mushroomCount * 8) {
       attempts++;
 
       let cx = 0;
@@ -928,7 +1166,7 @@ export class Props {
       const pal = palette[Math.floor(rng() * palette.length)];
       const cluster = 2 + Math.floor(rng() * 3);
 
-      for (let m = 0; m < cluster && transforms.length < mushroomCount; m++) {
+      for (let m = 0; m < cluster && totalCount < mushroomCount; m++) {
         const a = rng() * Math.PI * 2;
         const d = m === 0 ? 0 : 0.24 + rng() * 0.65;
         const x = cx + Math.cos(a) * d;
@@ -942,56 +1180,93 @@ export class Props {
         if (Math.hypot(x - CAMPFIRE_POS.x, z - CAMPFIRE_POS.z) < 4.4) continue;
         if (Math.hypot(x - ARCH_POS.x, z - ARCH_POS.z) < 4.8) continue;
 
+        const key = this._smallChunkKey(x, z);
+        let ch = chunkMap.get(key);
+        if (!ch) {
+          const [kx, kz] = key.split(',').map(Number);
+          ch = { centerX: kx * 76, centerZ: kz * 76, minX: Infinity, maxX: -Infinity, minZ: Infinity, maxZ: -Infinity, items: [], spotItems: [] };
+          chunkMap.set(key, ch);
+        }
+        if (x < ch.minX) ch.minX = x;
+        if (x > ch.maxX) ch.maxX = x;
+        if (z < ch.minZ) ch.minZ = z;
+        if (z > ch.maxZ) ch.maxZ = z;
+
         const baseScale = m === 0 ? 0.92 + rng() * 0.48 : 0.55 + rng() * 0.36;
-        dummy.position.set(x, y - 0.025, z);
+        dummy.position.set(x - ch.centerX, y - 0.025, z - ch.centerZ);
         alignQuat.setFromUnitVectors(UP, normal);
         tiltQuat.setFromEuler(new THREE.Euler((rng() - 0.5) * 0.26, rng() * Math.PI * 2, (rng() - 0.5) * 0.26));
         dummy.quaternion.copy(alignQuat).multiply(tiltQuat);
         dummy.scale.set(baseScale, baseScale * (0.88 + rng() * 0.34), baseScale);
         dummy.updateMatrix();
 
-        const idx = transforms.length;
-        transforms.push(dummy.matrix.clone());
-        capColors.push(new THREE.Color(pal.hex).offsetHSL((rng() - 0.5) * 0.02, 0, (rng() - 0.5) * 0.06));
-
-        let spotIndex = -1;
+        const matClone = dummy.matrix.clone();
+        const entry = { x, z, slots: [] };
+        this._mushroomEntries.push(entry);
+        ch.items.push({
+          matrix: matClone,
+          color: new THREE.Color(pal.hex).offsetHSL((rng() - 0.5) * 0.02, 0, (rng() - 0.5) * 0.06),
+          entry,
+        });
         if (pal.spotted) {
-          spotIndex = spotMatrices.length;
-          spotMatrices.push(dummy.matrix.clone());
-          spotOwnerIndex.push(idx);
+          ch.spotItems.push({ matrix: matClone, entry });
         }
-        this._mushroomEntries.push({ x, z, index: idx, spotIndex });
+        totalCount++;
       }
     }
 
-    if (transforms.length === 0) return;
+    for (const ch of chunkMap.values()) {
+      const n = ch.items.length;
+      if (n === 0) continue;
 
-    const stems = new THREE.InstancedMesh(stemGeo, stemMat, transforms.length);
-    const caps = new THREE.InstancedMesh(capGeo, capMat, transforms.length);
-    for (let i = 0; i < transforms.length; i++) {
-      stems.setMatrixAt(i, transforms[i]);
-      caps.setMatrixAt(i, transforms[i]);
-      caps.setColorAt(i, capColors[i]);
-    }
-    stems.receiveShadow = true;
-    caps.receiveShadow = true;
-    stems.computeBoundingSphere();
-    caps.computeBoundingSphere();
-    this.group.add(stems, caps);
+      const lod = new THREE.LOD();
+      lod.position.set(ch.centerX, 0, ch.centerZ);
+      const nearGroup = new THREE.Group();
+      const farGroup = new THREE.Group();
 
-    const meshGroup = [stems, caps];
-    if (spotMatrices.length > 0) {
-      const spots = new THREE.InstancedMesh(spotsGeo, spotsMat, spotMatrices.length);
-      for (let i = 0; i < spotMatrices.length; i++) {
-        spots.setMatrixAt(i, spotMatrices[i]);
+      const stems = new THREE.InstancedMesh(stemGeo, stemMat, n);
+      const caps = new THREE.InstancedMesh(capGeo, capMat, n);
+      const farCaps = new THREE.InstancedMesh(farCapGeo, farCapMat, n);
+      for (let i = 0; i < n; i++) {
+        const it = ch.items[i];
+        stems.setMatrixAt(i, it.matrix);
+        caps.setMatrixAt(i, it.matrix);
+        caps.setColorAt(i, it.color);
+        farCaps.setMatrixAt(i, it.matrix);
+        farCaps.setColorAt(i, it.color);
+        it.entry.slots.push(
+          { mesh: stems, index: i },
+          { mesh: caps, index: i },
+          { mesh: farCaps, index: i }
+        );
       }
-      spots.receiveShadow = true;
-      spots.computeBoundingSphere();
-      this.group.add(spots);
-      meshGroup.push(spots);
-    }
+      stems.receiveShadow = true;
+      caps.receiveShadow = true;
+      farCaps.receiveShadow = false;
+      stems.computeBoundingSphere();
+      caps.computeBoundingSphere();
+      farCaps.computeBoundingSphere();
+      nearGroup.add(stems, caps);
+      farGroup.add(farCaps);
 
-    this._mushroomMeshes = meshGroup;
+      if (ch.spotItems.length > 0) {
+        const spots = new THREE.InstancedMesh(spotsGeo, spotsMat, ch.spotItems.length);
+        for (let i = 0; i < ch.spotItems.length; i++) {
+          const si = ch.spotItems[i];
+          spots.setMatrixAt(i, si.matrix);
+          si.entry.slots.push({ mesh: spots, index: i });
+        }
+        spots.receiveShadow = false;
+        spots.computeBoundingSphere();
+        nearGroup.add(spots);
+      }
+
+      attachBoxLOD(lod, ch, [
+        { obj: nearGroup, dist: 0 },
+        { obj: farGroup, dist: 82 },
+      ], 8);
+      this.group.add(lod);
+    }
   }
 
   clearArea(x, z, radius) {
@@ -1028,44 +1303,25 @@ export class Props {
       }
     }
 
-    if (this._flowerMeshes.length === 3) {
-      let dirty = false;
-      for (let i = this._flowerEntries.length - 1; i >= 0; i--) {
-        const f = this._flowerEntries[i];
-        const dx = f.x - x;
-        const dz = f.z - z;
+    const clearEntryList = (entries) => {
+      const dirtyMeshes = new Set();
+      for (let i = entries.length - 1; i >= 0; i--) {
+        const item = entries[i];
+        const dx = item.x - x;
+        const dz = item.z - z;
         if (dx * dx + dz * dz < r2) {
-          for (const fm of this._flowerMeshes) fm.setMatrixAt(f.index, ZERO_MATRIX);
-          this._flowerEntries.splice(i, 1);
-          dirty = true;
-        }
-      }
-      if (dirty) {
-        for (const fm of this._flowerMeshes) fm.instanceMatrix.needsUpdate = true;
-      }
-    }
-
-    if (this._mushroomMeshes.length >= 2) {
-      let dirty = false;
-      const spotMesh = this._mushroomMeshes[2] || null;
-      for (let i = this._mushroomEntries.length - 1; i >= 0; i--) {
-        const m = this._mushroomEntries[i];
-        const dx = m.x - x;
-        const dz = m.z - z;
-        if (dx * dx + dz * dz < r2) {
-          this._mushroomMeshes[0].setMatrixAt(m.index, ZERO_MATRIX);
-          this._mushroomMeshes[1].setMatrixAt(m.index, ZERO_MATRIX);
-          if (spotMesh && m.spotIndex >= 0) {
-            spotMesh.setMatrixAt(m.spotIndex, ZERO_MATRIX);
+          for (const sl of item.slots) {
+            sl.mesh.setMatrixAt(sl.index, ZERO_MATRIX);
+            dirtyMeshes.add(sl.mesh);
           }
-          this._mushroomEntries.splice(i, 1);
-          dirty = true;
+          entries.splice(i, 1);
         }
       }
-      if (dirty) {
-        for (const mm of this._mushroomMeshes) mm.instanceMatrix.needsUpdate = true;
-      }
-    }
+      for (const m of dirtyMeshes) m.instanceMatrix.needsUpdate = true;
+    };
+
+    if (this._flowerEntries.length > 0) clearEntryList(this._flowerEntries);
+    if (this._mushroomEntries.length > 0) clearEntryList(this._mushroomEntries);
   }
 
   _worldToCabinLocal(x, z) {
@@ -1449,11 +1705,9 @@ export class Props {
     });
     this._glowMaterials.push(glowMat);
 
+    const glowParts = [];
     const addGlowingPane = (w, h, px, py, pz, ry = 0) => {
-      const pane = new THREE.Mesh(new THREE.PlaneGeometry(w, h), glowMat);
-      pane.position.set(px, py, pz);
-      pane.rotation.y = ry;
-      cabinGroup.add(pane);
+      pushPart(glowParts, new THREE.PlaneGeometry(w, h), 0xffffff, px, py, pz, 0, ry, 0);
     };
 
     addBox(woodParts, 1.24, 2.18, 0.16, 0x452816, 0, 1.09, 2.34);
@@ -1518,9 +1772,10 @@ export class Props {
     buildWindow(0, 1.5, -2.34, Math.PI, 1.24, 0.94, true);
 
     pushPart(woodParts, new THREE.TorusGeometry(0.42, 0.075, 7, 12), 0x452816, 0, 3.82, 2.39);
-    const atticGlass = new THREE.Mesh(new THREE.CircleGeometry(0.38, 12), glowMat);
-    atticGlass.position.set(0, 3.82, 2.395);
-    cabinGroup.add(atticGlass);
+    pushPart(glowParts, new THREE.CircleGeometry(0.38, 12), 0xffffff, 0, 3.82, 2.395);
+    const mergedGlowGeo = mergeColoredGeometries(glowParts);
+    mergedGlowGeo.deleteAttribute('color');
+    cabinGroup.add(new THREE.Mesh(mergedGlowGeo, glowMat));
     addBox(woodParts, 0.78, 0.055, 0.04, 0x3b2213, 0, 3.82, 2.41);
     addBox(woodParts, 0.055, 0.78, 0.04, 0x3b2213, 0, 3.82, 2.41);
 
@@ -1654,48 +1909,50 @@ export class Props {
     const lanternPivot = new THREE.Group();
     lanternPivot.position.set(1.06, 2.08, 4.44);
     const ironMat = new THREE.MeshStandardMaterial({ color: 0x26292e, roughness: 0.45, metalness: 0.75 });
-    const chain = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.22, 6), ironMat);
-    chain.position.y = -0.11;
-    const cap = new THREE.Mesh(new THREE.ConeGeometry(0.14, 0.12, 6), ironMat);
-    cap.position.y = -0.24;
+    const lanternIronParts = [];
+    pushPart(lanternIronParts, new THREE.CylinderGeometry(0.018, 0.018, 0.22, 6), 0xffffff, 0, -0.11, 0);
+    pushPart(lanternIronParts, new THREE.ConeGeometry(0.14, 0.12, 6), 0xffffff, 0, -0.24, 0);
+    pushPart(lanternIronParts, new THREE.CylinderGeometry(0.095, 0.11, 0.05, 6), 0xffffff, 0, -0.47, 0);
+    const lanternIronGeo = mergeColoredGeometries(lanternIronParts);
+    lanternIronGeo.deleteAttribute('color');
+    const lanternIronMesh = new THREE.Mesh(lanternIronGeo, ironMat);
     const bulb = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.075, 0.2, 6), glowMat);
     bulb.position.y = -0.36;
-    const base = new THREE.Mesh(new THREE.CylinderGeometry(0.095, 0.11, 0.05, 6), ironMat);
-    base.position.y = -0.47;
-    lanternPivot.add(chain, cap, bulb, base);
+    lanternPivot.add(lanternIronMesh, bulb);
     cabinGroup.add(lanternPivot);
     this._lanternPivot = lanternPivot;
 
-    const porchLight = new THREE.PointLight(0xff9f3e, 14, 15, 2);
-    porchLight.position.set(0.85, 1.85, 4.15);
+    // Combined porch + left-window light (3 -> 2 PointLights scene-wide)
+    const porchLight = new THREE.PointLight(0xffa142, 18, 18, 2);
+    porchLight.position.set(0.1, 1.75, 3.85);
     cabinGroup.add(porchLight);
-    this._cabinLights.push({ light: porchLight, day: 1.5, night: 18, phase: 0 });
-
-    const windowGlowLight = new THREE.PointLight(0xffa94d, 9, 12, 2);
-    windowGlowLight.position.set(-1.35, 1.55, 2.9);
-    cabinGroup.add(windowGlowLight);
-    this._cabinLights.push({ light: windowGlowLight, day: 0.5, night: 11, phase: 1.7 });
+    this._cabinLights.push({ light: porchLight, day: 2.0, night: 26, phase: 0 });
 
     this.group.add(cabinGroup);
 
     const pathStoneMat = new THREE.MeshStandardMaterial({ color: 0x868b90, roughness: 0.94, flatShading: true });
+    const pathStoneGeo = new THREE.CylinderGeometry(0.9, 1.0, 0.14, 7);
     const pathCount = 7;
+    const pathInst = new THREE.InstancedMesh(pathStoneGeo, pathStoneMat, pathCount);
+    const pathDummy = new THREE.Object3D();
     for (let i = 0; i < pathCount; i++) {
       const lz = stairEndZ + 0.65 + i * 1.15;
       const lx = Math.sin(i * 0.72) * 0.65;
       const wp = this._cabinLocalToWorld(lx, 0, lz);
       const gy = this.terrain.getHeight(wp.x, wp.z);
       const sr = 0.42 + (i % 2) * 0.14 + rng() * 0.08;
-      const stone = new THREE.Mesh(new THREE.CylinderGeometry(sr * 0.9, sr, 0.14, 7), pathStoneMat);
-      stone.scale.set(1.0 + rng() * 0.25, 1, 0.8 + rng() * 0.2);
-      stone.position.set(wp.x, gy - 0.015, wp.z);
+      pathDummy.position.set(wp.x, gy - 0.015, wp.z);
       const n = this.terrain.getNormal(wp.x, wp.z);
-      stone.quaternion.setFromUnitVectors(UP, n);
-      stone.rotateY(rng() * Math.PI * 2);
-      stone.receiveShadow = true;
-      this.group.add(stone);
+      pathDummy.quaternion.setFromUnitVectors(UP, n);
+      pathDummy.rotateY(rng() * Math.PI * 2);
+      pathDummy.scale.set(sr * (1.0 + rng() * 0.25), 1, sr * (0.8 + rng() * 0.2));
+      pathDummy.updateMatrix();
+      pathInst.setMatrixAt(i, pathDummy.matrix);
       this._pathPoints.push({ x: wp.x, z: wp.z, r: sr + 0.35 });
     }
+    pathInst.receiveShadow = true;
+    pathInst.computeBoundingSphere();
+    this.group.add(pathInst);
 
     const postW = this._cabinLocalToWorld(1.55, 0, stairEndZ + 4.9);
     const postY = this.terrain.getHeight(postW.x, postW.z);
@@ -1703,38 +1960,91 @@ export class Props {
     postGroup.position.set(postW.x, postY, postW.z);
     postGroup.rotation.y = c.yaw;
     const postWood = new THREE.MeshStandardMaterial({ color: 0x5c3820, roughness: 0.9, flatShading: true });
-    const postShaft = new THREE.Mesh(new THREE.BoxGeometry(0.14, 2.35, 0.14), postWood);
-    postShaft.position.y = 1.12;
-    postShaft.castShadow = true;
-    const postArm = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.1, 0.1), postWood);
-    postArm.position.set(-0.28, 2.18, 0);
+    const postWoodParts = [];
+    pushPart(postWoodParts, new THREE.BoxGeometry(0.14, 2.35, 0.14), 0xffffff, 0, 1.12, 0);
+    pushPart(postWoodParts, new THREE.BoxGeometry(0.68, 0.1, 0.1), 0xffffff, -0.28, 2.18, 0);
+    const postWoodGeo = mergeColoredGeometries(postWoodParts);
+    postWoodGeo.deleteAttribute('color');
+    const postWoodMesh = new THREE.Mesh(postWoodGeo, postWood);
+    postWoodMesh.castShadow = true;
     const postBulb = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.08, 0.22, 6), glowMat);
     postBulb.position.set(-0.56, 1.98, 0);
     const postCap = new THREE.Mesh(new THREE.ConeGeometry(0.15, 0.12, 6), ironMat);
     postCap.position.set(-0.56, 2.12, 0);
     const postLight = new THREE.PointLight(0xffa43c, 10, 12, 2);
     postLight.position.set(-0.56, 1.95, 0);
-    postGroup.add(postShaft, postArm, postBulb, postCap, postLight);
+    postGroup.add(postWoodMesh, postBulb, postCap, postLight);
     this.group.add(postGroup);
     this._cabinLights.push({ light: postLight, day: 1.0, night: 14, phase: 3.1 });
     this._postColliders.push({ x: postW.x, z: postW.z, r: 0.25 });
 
+    // Batched chimney smoke: 12 PBR meshes/materials -> 1 InstancedMesh + 1 lightweight ShaderMaterial
+    const smokeCount = 12;
     const puffGeo = new THREE.IcosahedronGeometry(0.32, 1);
-    for (let i = 0; i < 12; i++) {
-      const puffMat = new THREE.MeshStandardMaterial({
-        color: 0xe6ebef,
-        roughness: 1.0,
-        transparent: true,
-        opacity: 0.0,
-        depthWrite: false,
-      });
-      const puff = new THREE.Mesh(puffGeo, puffMat);
-      this.group.add(puff);
+    this._smokeOpacities = new Float32Array(smokeCount);
+    puffGeo.setAttribute('aOpacity', new THREE.InstancedBufferAttribute(this._smokeOpacities, 1));
+    this._smokeMat4 = new THREE.Matrix4();
+    this._smokePos = new THREE.Vector3();
+    this._smokeQuat = new THREE.Quaternion();
+    this._smokeScale = new THREE.Vector3();
+    this._smokeEuler = new THREE.Euler();
+    const smokeVert = [
+      'attribute float aOpacity;',
+      'varying float vOpacity;',
+      'varying vec3 vNormalW;',
+      '#include <fog_pars_vertex>',
+      'void main() {',
+      '  vOpacity = aOpacity;',
+      '  vec4 mvPosition = vec4(position, 1.0);',
+      '  #ifdef USE_INSTANCING',
+      '    mvPosition = instanceMatrix * mvPosition;',
+      '    vNormalW = normalize(mat3(modelMatrix) * (instanceMatrix * vec4(normal, 0.0)).xyz);',
+      '  #else',
+      '    vNormalW = normalize(mat3(modelMatrix) * normal);',
+      '  #endif',
+      '  mvPosition = modelViewMatrix * mvPosition;',
+      '  gl_Position = projectionMatrix * mvPosition;',
+      '  #include <fog_vertex>',
+      '}',
+    ].join('\n');
+    const smokeFrag = [
+      'uniform vec3 uColor;',
+      'uniform float uBright;',
+      'varying float vOpacity;',
+      'varying vec3 vNormalW;',
+      '#include <fog_pars_fragment>',
+      'void main() {',
+      '  float hemi = 0.62 + 0.38 * clamp(vNormalW.y * 0.5 + 0.5, 0.0, 1.0);',
+      '  gl_FragColor = vec4(uColor * hemi * uBright, vOpacity);',
+      '  #include <fog_fragment>',
+      '  #include <tonemapping_fragment>',
+      '  #include <colorspace_fragment>',
+      '}',
+    ].join('\n');
+    this._smokeMat = new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      fog: true,
+      uniforms: THREE.UniformsUtils.merge([
+        THREE.UniformsLib.fog,
+        {
+          uColor: { value: new THREE.Color(0xe6ebef) },
+          uBright: { value: 1.0 },
+        },
+      ]),
+      vertexShader: smokeVert,
+      fragmentShader: smokeFrag,
+    });
+    const smokeInst = new THREE.InstancedMesh(puffGeo, this._smokeMat, smokeCount);
+    smokeInst.position.copy(this._smokeOrigin);
+    smokeInst.boundingSphere = new THREE.Sphere(new THREE.Vector3(1.5, 3.8, 0.8), 9.0);
+    this.group.add(smokeInst);
+    this._smokeInst = smokeInst;
+
+    for (let i = 0; i < smokeCount; i++) {
       const life = 4.6 + rng() * 1.4;
       this._smokePuffs.push({
-        mesh: puff,
-        mat: puffMat,
-        age: (i / 12) * life,
+        age: (i / smokeCount) * life,
         life,
         speedY: 0.85 + rng() * 0.35,
         driftX: 0.26 + rng() * 0.18,
@@ -1832,22 +2142,30 @@ export class Props {
       this._lanternPivot.rotation.x = Math.cos(elapsed * 1.1) * 0.04;
     }
 
-    for (const p of this._smokePuffs) {
-      p.age = (p.age + dt) % p.life;
-      const t = p.age / p.life;
-      const curl = Math.sin(elapsed * 0.9 + p.phase + t * 3.0) * (0.18 + t * 0.45);
-      p.mesh.position.set(
-        this._smokeOrigin.x + t * p.driftX * p.life + curl,
-        this._smokeOrigin.y + t * p.speedY * p.life,
-        this._smokeOrigin.z + t * p.driftZ * p.life + curl * 0.5
-      );
-      const s = 0.55 + t * 2.5;
-      p.mesh.scale.setScalar(s);
-      p.mesh.rotation.y = elapsed * 0.35 + p.phase;
-      p.mesh.rotation.x = elapsed * 0.2;
-      const fadeIn = Math.min(1, t * 5.5);
-      const fadeOut = Math.pow(Math.max(0, 1 - t), 1.35);
-      p.mat.opacity = 0.56 * fadeIn * fadeOut;
+    if (this._smokeInst) {
+      for (let i = 0; i < this._smokePuffs.length; i++) {
+        const p = this._smokePuffs[i];
+        p.age = (p.age + dt) % p.life;
+        const t = p.age / p.life;
+        const curl = Math.sin(elapsed * 0.9 + p.phase + t * 3.0) * (0.18 + t * 0.45);
+        this._smokePos.set(
+          t * p.driftX * p.life + curl,
+          t * p.speedY * p.life,
+          t * p.driftZ * p.life + curl * 0.5
+        );
+        const s = 0.55 + t * 2.5;
+        this._smokeScale.setScalar(s);
+        this._smokeEuler.set(elapsed * 0.2, elapsed * 0.35 + p.phase, 0);
+        this._smokeQuat.setFromEuler(this._smokeEuler);
+        this._smokeMat4.compose(this._smokePos, this._smokeQuat, this._smokeScale);
+        this._smokeInst.setMatrixAt(i, this._smokeMat4);
+        const fadeIn = Math.min(1, t * 5.5);
+        const fadeOut = Math.pow(Math.max(0, 1 - t), 1.35);
+        this._smokeOpacities[i] = 0.56 * fadeIn * fadeOut;
+      }
+      this._smokeInst.instanceMatrix.needsUpdate = true;
+      this._smokeInst.geometry.attributes.aOpacity.needsUpdate = true;
+      this._smokeMat.uniforms.uBright.value = 1.0 - nightFactor * 0.62;
     }
   }
 

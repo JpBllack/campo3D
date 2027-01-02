@@ -67,8 +67,11 @@ export const SETTINGS = {
 
   player: {
     radius: 0.34,
-    walkSpeed: 3.4,
-    runSpeed: 7.4,
+    walkSpeed: 4.1,
+    runSpeed: 8.9,
+    sprintSpeed: 11.4,
+    crouchSpeed: 2.5,
+    coverSpeed: 2.2,
     jumpSpeed: 8.4,
     gravity: 24.0,
     stepHeight: 0.35,

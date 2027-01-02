@@ -18,19 +18,35 @@ export class PlayerCamera {
     this._distBonus = 0;
   }
 
+  _getSpeedFactor(player, hSpeed) {
+    const pCfg = this.settings.player;
+    const walkCfg = pCfg.walkSpeed || 4.1;
+    const runCfg = pCfg.runSpeed || 8.9;
+    const sprintCfg = pCfg.sprintSpeed || 11.4;
+    const getCap = (slot, fallback) => (
+      typeof player._getSyncedMaxSpeed === 'function' ? player._getSyncedMaxSpeed(slot, fallback) : fallback
+    );
+    const walkRef = getCap('walk', walkCfg);
+    const runRef = getCap('run', runCfg);
+    const sprintRef = getCap('runFast', sprintCfg);
+    const runRatio = clamp((hSpeed - walkRef * 0.85) / Math.max(runRef - walkRef * 0.85, 0.5), 0, 1);
+    const rawSprintRatio = clamp((hSpeed - runRef * 0.9) / Math.max(sprintRef - runRef * 0.9, 0.5), 0, 1);
+    const isFastState = Boolean(player._isSprinting || player._activeName === 'runFast');
+    const sprintRatio = isFastState && hSpeed > walkRef ? Math.max(rawSprintRatio, 0.75 * runRatio) : rawSprintRatio;
+    return { runRatio, sprintRatio };
+  }
+
   _updateFov(dt, player, hSpeed) {
-    const walkSpd = this.settings.player.walkSpeed || 3.4;
-    const runSpd = this.settings.player.runSpeed || 7.4;
     const isDodging = Boolean(player.isDodging);
-    const sprintRatio = clamp((hSpeed - walkSpd) / Math.max(runSpd - walkSpd, 0.5), 0, 1.25);
-    const fovBoost = isDodging ? 6.5 : sprintRatio * 5.0;
-    const targetFov = this._baseFov + clamp(fovBoost, 0, this.isFirstPerson ? 5.5 : 7.5);
-    const rate = targetFov > this._currentFov ? (isDodging ? 14 : 9) : 6.5;
+    const { runRatio, sprintRatio } = this._getSpeedFactor(player, hSpeed);
+    const fovBoost = isDodging ? 8.5 : (runRatio * 5.8 + sprintRatio * 5.2);
+    const targetFov = this._baseFov + clamp(fovBoost, 0, this.isFirstPerson ? 7.5 : 11.5);
+    const rate = targetFov > this._currentFov ? (isDodging ? 15 : 11.5) : 7.5;
     this._currentFov += (targetFov - this._currentFov) * (1 - Math.exp(-rate * dt));
     if (Math.abs(targetFov - this._currentFov) < 0.01) {
       this._currentFov = targetFov;
     }
-    if (Math.abs(this._currentFov - this.camera.fov) > 0.025) {
+    if (Math.abs(this._currentFov - this.camera.fov) > 0.02) {
       this.camera.fov = this._currentFov;
       this.camera.updateProjectionMatrix();
     }
@@ -48,7 +64,7 @@ export class PlayerCamera {
     const { dx, dy } = input.consumeLookDelta();
     this.yaw -= dx * cfg.sensitivity;
 
-    const hSpeed = Math.hypot(player.velocity.x, player.velocity.z);
+    const hSpeed = player._smoothGroundSpeed ?? Math.hypot(player.velocity.x, player.velocity.z);
     this._updateFov(dt, player, hSpeed);
 
     if (this.isFirstPerson) {
@@ -74,12 +90,10 @@ export class PlayerCamera {
     }
 
     const isDodging = Boolean(player.isDodging);
-    const walkSpd = this.settings.player.walkSpeed || 3.4;
-    const runSpd = this.settings.player.runSpeed || 7.4;
-    const sprintRatio = clamp((hSpeed - walkSpd) / Math.max(runSpd - walkSpd, 0.5), 0, 1.25);
-    const targetDistBonus = isDodging ? 0.42 : sprintRatio * 0.28;
-    this._distBonus += (targetDistBonus - this._distBonus) * (1 - Math.exp(-(isDodging ? 12 : 7) * dt));
-    const effectiveDist = clamp(this.distance + this._distBonus, cfg.thirdMinDist, cfg.thirdMaxDist + 0.6);
+    const { runRatio, sprintRatio } = this._getSpeedFactor(player, hSpeed);
+    const targetDistBonus = isDodging ? 0.58 : (runRatio * 0.42 + sprintRatio * 0.48);
+    this._distBonus += (targetDistBonus - this._distBonus) * (1 - Math.exp(-(isDodging ? 13 : 8.5) * dt));
+    const effectiveDist = clamp(this.distance + this._distBonus, cfg.thirdMinDist, cfg.thirdMaxDist + 1.1);
 
     const focusY = player.position.y + 1.25;
     const horizDist = Math.cos(this.pitch) * effectiveDist;

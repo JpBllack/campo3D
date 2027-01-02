@@ -10,6 +10,10 @@ export class InputManager {
     this._cycleLeftPressed = false;
     this._cycleBackPressed = false;
     this._toggleInventoryPressed = false;
+    this._crouchTogglePressed = false;
+    this._coverTogglePressed = false;
+    this._sprintBoost = false;
+    this._lastWDownTime = 0;
     this._lookDeltaX = 0;
     this._lookDeltaY = 0;
     this._wheelDelta = 0;
@@ -71,6 +75,19 @@ export class InputManager {
     if (event.code === 'KeyI' && !event.repeat) {
       this._toggleInventoryPressed = true;
     }
+    if (event.code === 'KeyX' && !event.repeat) {
+      this._crouchTogglePressed = true;
+    }
+    if (event.code === 'KeyZ' && !event.repeat) {
+      this._coverTogglePressed = true;
+    }
+    if ((event.code === 'KeyW' || event.code === 'ArrowUp') && !event.repeat) {
+      const now = performance.now();
+      if (now - this._lastWDownTime < 280) {
+        this._sprintBoost = true;
+      }
+      this._lastWDownTime = now;
+    }
     if (event.code === 'KeyG' && event.shiftKey && !event.repeat) {
       this._modMenuTogglePressed = true;
     }
@@ -91,6 +108,9 @@ export class InputManager {
 
   _onKeyUp(event) {
     this.keys.delete(event.code);
+    if (event.code === 'KeyW' || event.code === 'ArrowUp') {
+      this._sprintBoost = false;
+    }
   }
 
   _onPointerDown(event) {
@@ -135,6 +155,7 @@ export class InputManager {
     this.keys.clear();
     this._rightDown = false;
     this._isDragging = false;
+    this._sprintBoost = false;
   }
 
   getMoveAxes() {
@@ -151,9 +172,29 @@ export class InputManager {
     return this._rightDown || this.keys.has('KeyR');
   }
 
+  isStrafing() {
+    return this._rightDown || this.keys.has('KeyR');
+  }
+
+  isSprintBoost() {
+    return this._sprintBoost;
+  }
+
   isRunning() {
     // correr é o padrão; segure Shift para andar
     return !(this.keys.has('ShiftLeft') || this.keys.has('ShiftRight'));
+  }
+
+  consumeCrouchToggle() {
+    const v = this._crouchTogglePressed;
+    this._crouchTogglePressed = false;
+    return v;
+  }
+
+  consumeCoverToggle() {
+    const v = this._coverTogglePressed;
+    this._coverTogglePressed = false;
+    return v;
   }
 
   consumeJump() {

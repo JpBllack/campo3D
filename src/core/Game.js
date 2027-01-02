@@ -89,18 +89,22 @@ export class Game {
     this.hemiLight = hemi;
 
     this.sunDir = new THREE.Vector3(...this.settings.sky.sunDirection).normalize();
+    this._shadowLightDir = this.sunDir.clone();
+    this._moonLightColor = new THREE.Color(0x88b0eb);
     this.sunLight = new THREE.DirectionalLight(0xfff4d6, 1.85);
     this.sunLight.castShadow = true;
     this.sunLight.shadow.mapSize.set(2048, 2048);
     this.sunLight.shadow.camera.near = 10;
-    this.sunLight.shadow.camera.far = 220;
+    this.sunLight.shadow.camera.far = 260;
 
-    const d = 58;
+    const d = 72;
     this.sunLight.shadow.camera.left = -d;
     this.sunLight.shadow.camera.right = d;
     this.sunLight.shadow.camera.top = d;
     this.sunLight.shadow.camera.bottom = -d;
-    this.sunLight.shadow.bias = -0.0005;
+    this.sunLight.shadow.bias = -0.0004;
+    this.sunLight.shadow.normalBias = 0.038;
+    this.sunLight.shadow.radius = 2.6;
 
     this.scene.add(this.sunLight);
     this.scene.add(this.sunLight.target);
@@ -158,15 +162,44 @@ export class Game {
       userSelect: 'none',
       zIndex: '20',
     });
-    this._fpsEl.textContent = '-- FPS';
+    this._fpsLineEl = document.createElement('div');
+    this._fpsLineEl.textContent = '-- FPS';
+    this._fpsEl.appendChild(this._fpsLineEl);
+
+    this._statsLineEl = document.createElement('div');
+    Object.assign(this._statsLineEl.style, {
+      fontSize: '10px',
+      fontWeight: 'normal',
+      color: '#cbd5e1',
+      marginTop: '2px',
+      letterSpacing: '0.2px',
+    });
+    this._statsLineEl.textContent = 'DC: -- · Tri: -- · Geo: -- · Tex: --';
+    this._fpsEl.appendChild(this._statsLineEl);
+
     document.body.appendChild(this._fpsEl);
 
     this._fpsFrames = 0;
     this._fpsLastTime = performance.now();
+    this._lastPerf = { fps: 0, ms: 0, calls: 0, tris: 0, geos: 0, texs: 0, progs: 0 };
+
+    this._perfHistory = [];
+    window.__perf = {
+      history: this._perfHistory,
+      snap: (label = `step-${this._perfHistory.length}`) => {
+        const p = { label, ...this._lastPerf };
+        this._perfHistory.push(p);
+        console.table(this._perfHistory);
+        return p;
+      },
+      clear: () => {
+        this._perfHistory.length = 0;
+      },
+    };
   }
 
   _updateFps() {
-    if (!this._fpsEl) return;
+    if (!this._fpsEl || !this._fpsLineEl) return;
 
     this._fpsFrames++;
     const now = performance.now();
@@ -174,11 +207,26 @@ export class Game {
 
     if (diff >= 250) {
       const fps = Math.round((this._fpsFrames * 1000) / diff);
-      const ms = (diff / this._fpsFrames).toFixed(1);
+      const ms = Number((diff / this._fpsFrames).toFixed(1));
+      const info = this.renderer.info;
+      const calls = info.render.calls;
+      const tris = info.render.triangles;
+      const geos = info.memory.geometries;
+      const texs = info.memory.textures;
+      const progs = info.programs ? info.programs.length : 0;
 
-      this._fpsEl.textContent = `${fps} FPS · ${ms} ms`;
-      this._fpsEl.style.color =
+      this._lastPerf = { fps, ms, calls, tris, geos, texs, progs };
+
+      this._fpsLineEl.textContent = `${fps} FPS · ${ms.toFixed(1)} ms`;
+      this._fpsLineEl.style.color =
         fps >= 50 ? '#7dff9b' : fps >= 30 ? '#ffe066' : '#ff7b7b';
+
+      const triTxt = tris >= 1000000
+        ? `${(tris / 1000000).toFixed(2)}M`
+        : tris >= 1000
+          ? `${(tris / 1000).toFixed(1)}k`
+          : `${tris}`;
+      this._statsLineEl.textContent = `DC: ${calls} · Tri: ${triTxt} · Geo: ${geos} · Tex: ${texs} · Shd: ${progs}`;
 
       this._fpsFrames = 0;
       this._fpsLastTime = now;
@@ -216,17 +264,8 @@ export class Game {
   }
 
   _updateWindEffects(dt) {
-    const cfg = this.settings.windBoundary;
     const blend = 1 - Math.exp(-5.0 * dt);
     this._windVisual += (this.player.windStrength - this._windVisual) * blend;
-
-    this.scene.fog.color.lerpColors(this._baseFogColor, this._windFogColor, this._windVisual);
-    this.scene.background.copy(this.scene.fog.color);
-    this.scene.fog.density = THREE.MathUtils.lerp(
-      this.settings.fog.density,
-      cfg.maxFogDensity,
-      this._windVisual
-    );
 
     this.sky.setStormIntensity(this._windVisual);
 
@@ -243,10 +282,14 @@ export class Game {
       top: '50px',
       left: '50%',
       transform: 'translateX(-50%)',
-      width: 'min(92vw, 880px)',
-      maxHeight: '78vh',
-      overflowY: 'auto',
-      padding: '14px 16px',
+      width: 'min(92vw, 860px)',
+      height: '420px',
+      maxWidth: 'calc(100vw - 16px)',
+      maxHeight: 'calc(100vh - 16px)',
+      boxSizing: 'border-box',
+      overflow: 'hidden',
+      flexDirection: 'column',
+      padding: '0',
       borderRadius: '12px',
       background: 'rgba(12, 18, 14, 0.95)',
       color: '#e2f5e8',
@@ -264,33 +307,46 @@ export class Game {
     this._modMenuEl.addEventListener('click', stopAll);
     this._modMenuEl.addEventListener('wheel', stopAll);
 
+    const ctrlBtnStyle = 'width:20px;height:20px;padding:0;display:inline-flex;align-items:center;justify-content:center;border-radius:4px;border:1px solid #334155;background:#16202a;color:#cbd5e1;cursor:pointer;font-size:11px;line-height:1;font-family:monospace;';
     this._modMenuEl.innerHTML = `
-      <div style="font-weight: bold; color: #ff9d00; margin-bottom: 12px; border-bottom: 1px solid #2b3840; padding-bottom: 8px; display: flex; justify-content: space-between; align-items: center;">
-        <span>⚙️ MODMENU (Shift+G)</span>
-        <span style="font-size: 10px; color: #94a3b8; font-weight: normal;">Modo Limpo · Horizontal</span>
+      <div id="mm-header" title="Arraste para mover · Duplo clique para minimizar" style="display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 10px; border-bottom: 1px solid #2b3840; background: rgba(16, 26, 21, 0.96); cursor: grab; touch-action: none; flex: 0 0 auto; box-sizing: border-box;">
+        <span style="font-weight: bold; color: #ff9d00; font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">⠿ MODMENU (Shift+G)</span>
+        <div style="display: flex; align-items: center; gap: 3px; flex: 0 0 auto;">
+          <button data-mm-corner="tl" title="Canto superior esquerdo" style="${ctrlBtnStyle}">↖</button>
+          <button data-mm-corner="tr" title="Canto superior direito" style="${ctrlBtnStyle}">↗</button>
+          <button data-mm-corner="bl" title="Canto inferior esquerdo" style="${ctrlBtnStyle}">↙</button>
+          <button data-mm-corner="br" title="Canto inferior direito" style="${ctrlBtnStyle}">↘</button>
+          <button id="mm-btn-expand" title="Maximizar menu" style="${ctrlBtnStyle}">⤢</button>
+          <button id="mm-btn-collapse" title="Minimizar conteúdo" style="${ctrlBtnStyle}">−</button>
+          <button id="mm-btn-close" title="Fechar (Shift+G)" style="${ctrlBtnStyle}border-color:#5b2626;background:#2f1616;color:#fca5a5;">×</button>
+        </div>
       </div>
-      <div id="mm-grid" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; align-items: stretch;">
-        <div style="background: rgba(20, 28, 24, 0.85); border: 1px solid #2b3840; border-radius: 8px; padding: 10px;">
-          <div style="font-weight: bold; color: #7dff9b; margin-bottom: 8px; font-size: 12px;">Ciclo Dia/Noite</div>
-          <button id="mm-toggle-cycle" style="width: 100%; padding: 6px; border-radius: 6px; border: 1px solid #7dff9b; background: #1b3a24; color: #7dff9b; font-weight: bold; cursor: pointer; font-family: monospace; margin-bottom: 8px;">
-            🟢 Ligado
-          </button>
-          <div style="margin-bottom: 4px; color: #aaa; display: flex; justify-content: space-between; font-size: 11px;">
-            <span>Velocidade:</span>
-            <span id="mm-speed-val" style="color: #7dff9b;">1.0x</span>
-          </div>
-          <input type="range" id="mm-speed-slider" min="0.1" max="10.0" step="0.1" value="1.0" style="width: 100%; cursor: pointer; accent-color: #7dff9b; margin-bottom: 8px;">
-          <div style="display: flex; gap: 6px;">
-            <button id="mm-btn-day" style="flex: 1; padding: 6px 4px; border-radius: 6px; border: 1px solid #7ac3f2; background: #1a2f4a; color: #7ac3f2; cursor: pointer; font-family: monospace; font-size: 11px;">☀️ Dia</button>
-            <button id="mm-btn-sunset" style="flex: 1; padding: 6px 4px; border-radius: 6px; border: 1px solid #ff7a50; background: #4a221a; color: #ff7a50; cursor: pointer; font-family: monospace; font-size: 11px;">🌅 Tarde</button>
-            <button id="mm-btn-night" style="flex: 1; padding: 6px 4px; border-radius: 6px; border: 1px solid #b57afe; background: #2f1a4a; color: #b57afe; cursor: pointer; font-family: monospace; font-size: 11px;">🌙 Noite</button>
+      <div id="mm-body" style="flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 12px 14px; box-sizing: border-box;">
+        <div id="mm-grid" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 195px), 1fr)); gap: 10px; align-items: stretch;">
+          <div style="background: rgba(20, 28, 24, 0.85); border: 1px solid #2b3840; border-radius: 8px; padding: 10px; box-sizing: border-box;">
+            <div style="font-weight: bold; color: #7dff9b; margin-bottom: 8px; font-size: 12px;">Ciclo Dia/Noite</div>
+            <button id="mm-toggle-cycle" style="width: 100%; padding: 6px; border-radius: 6px; border: 1px solid #7dff9b; background: #1b3a24; color: #7dff9b; font-weight: bold; cursor: pointer; font-family: monospace; margin-bottom: 8px;">
+              🟢 Ligado
+            </button>
+            <div style="margin-bottom: 4px; color: #aaa; display: flex; justify-content: space-between; font-size: 11px;">
+              <span>Velocidade:</span>
+              <span id="mm-speed-val" style="color: #7dff9b;">1.0x</span>
+            </div>
+            <input type="range" id="mm-speed-slider" min="0.1" max="10.0" step="0.1" value="1.0" style="width: 100%; cursor: pointer; accent-color: #7dff9b; margin-bottom: 8px;">
+            <div style="display: flex; gap: 6px;">
+              <button id="mm-btn-day" style="flex: 1; padding: 6px 4px; border-radius: 6px; border: 1px solid #7ac3f2; background: #1a2f4a; color: #7ac3f2; cursor: pointer; font-family: monospace; font-size: 11px;">☀️ Dia</button>
+              <button id="mm-btn-sunset" style="flex: 1; padding: 6px 4px; border-radius: 6px; border: 1px solid #ff7a50; background: #4a221a; color: #ff7a50; cursor: pointer; font-family: monospace; font-size: 11px;">🌅 Tarde</button>
+              <button id="mm-btn-night" style="flex: 1; padding: 6px 4px; border-radius: 6px; border: 1px solid #b57afe; background: #2f1a4a; color: #b57afe; cursor: pointer; font-family: monospace; font-size: 11px;">🌙 Noite</button>
+            </div>
           </div>
         </div>
       </div>
+      <div id="mm-resize-handle" title="Arraste para redimensionar" style="position: absolute; right: 2px; bottom: 2px; width: 16px; height: 16px; cursor: nwse-resize; touch-action: none; background: linear-gradient(135deg, transparent 42%, #4a90e2 42%, #4a90e2 56%, transparent 56%, transparent 70%, #7dff9b 70%, #7dff9b 84%, transparent 84%); border-bottom-right-radius: 8px; opacity: 0.9;"></div>
     `;
 
     document.body.appendChild(this._modMenuEl);
     this._appendModMenuSections();
+    this._initModMenuWindowControls();
 
     // Eventos dos controles do MODMENU
     setTimeout(() => {
@@ -352,6 +408,264 @@ export class Game {
         });
       }
     }, 100);
+  }
+
+  _initModMenuWindowControls() {
+    const el = this._modMenuEl;
+    const headerEl = el.querySelector('#mm-header');
+    const bodyEl = el.querySelector('#mm-body');
+    const resizeEl = el.querySelector('#mm-resize-handle');
+    const btnExpand = el.querySelector('#mm-btn-expand');
+    const btnCollapse = el.querySelector('#mm-btn-collapse');
+    const btnClose = el.querySelector('#mm-btn-close');
+    const cornerBtns = Array.from(el.querySelectorAll('[data-mm-corner]'));
+    if (!headerEl || !bodyEl || !resizeEl) return;
+
+    const STORAGE_KEY = 'campo3d_modmenu_state_v1';
+    const margin = 8;
+    const minW = 240;
+    const minH = 140;
+
+    const defaultState = () => {
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const w = Math.max(minW, Math.min(vw - margin * 2, 860));
+      const h = Math.max(minH, Math.min(vh - 90, 420));
+      return {
+        left: Math.max(margin, Math.round((vw - w) / 2)),
+        top: Math.max(margin, Math.min(50, vh - h - margin)),
+        width: w,
+        height: h,
+        collapsed: false,
+        expanded: false,
+        corner: null,
+      };
+    };
+
+    const loadState = () => {
+      const base = defaultState();
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (!raw) return base;
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed !== 'object') return base;
+        return {
+          left: Number.isFinite(parsed.left) ? parsed.left : base.left,
+          top: Number.isFinite(parsed.top) ? parsed.top : base.top,
+          width: Number.isFinite(parsed.width) ? parsed.width : base.width,
+          height: Number.isFinite(parsed.height) ? parsed.height : base.height,
+          collapsed: Boolean(parsed.collapsed),
+          expanded: Boolean(parsed.expanded),
+          corner: ['tl', 'tr', 'bl', 'br'].includes(parsed.corner) ? parsed.corner : null,
+        };
+      } catch {
+        return base;
+      }
+    };
+
+    const state = loadState();
+    const saveState = () => {
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      } catch {}
+    };
+
+    const syncButtons = () => {
+      if (btnCollapse) {
+        btnCollapse.textContent = state.collapsed ? '+' : '−';
+        btnCollapse.title = state.collapsed ? 'Expandir conteúdo' : 'Minimizar conteúdo';
+      }
+      if (btnExpand) {
+        btnExpand.textContent = state.expanded ? '⤡' : '⤢';
+        btnExpand.title = state.expanded ? 'Restaurar tamanho' : 'Maximizar menu';
+      }
+      for (const b of cornerBtns) {
+        const active = !state.expanded && state.corner === b.dataset.mmCorner;
+        b.style.borderColor = active ? '#7dff9b' : '#334155';
+        b.style.color = active ? '#7dff9b' : '#cbd5e1';
+        b.style.background = active ? '#1b3a24' : '#16202a';
+      }
+    };
+
+    const applyLayout = (repositionForCorner = false) => {
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const maxAllowW = Math.max(minW, vw - margin * 2);
+      const maxAllowH = Math.max(minH, vh - margin * 2);
+
+      if (state.collapsed) {
+        bodyEl.style.display = 'none';
+        resizeEl.style.display = 'none';
+        headerEl.style.borderBottomColor = 'transparent';
+        el.style.width = 'auto';
+        el.style.minWidth = Math.min(268, maxAllowW) + 'px';
+        el.style.maxWidth = maxAllowW + 'px';
+        el.style.height = 'auto';
+        el.style.minHeight = '0';
+      } else if (state.expanded) {
+        bodyEl.style.display = 'block';
+        resizeEl.style.display = 'block';
+        headerEl.style.borderBottomColor = '#2b3840';
+        el.style.width = maxAllowW + 'px';
+        el.style.minWidth = minW + 'px';
+        el.style.maxWidth = maxAllowW + 'px';
+        el.style.height = maxAllowH + 'px';
+        el.style.minHeight = minH + 'px';
+        state.left = margin;
+        state.top = margin;
+      } else {
+        const w = Math.max(minW, Math.min(maxAllowW, Math.round(state.width)));
+        const h = Math.max(minH, Math.min(maxAllowH, Math.round(state.height)));
+        bodyEl.style.display = 'block';
+        resizeEl.style.display = 'block';
+        headerEl.style.borderBottomColor = '#2b3840';
+        el.style.width = w + 'px';
+        el.style.minWidth = minW + 'px';
+        el.style.maxWidth = maxAllowW + 'px';
+        el.style.height = h + 'px';
+        el.style.minHeight = minH + 'px';
+      }
+
+      const rect = el.getBoundingClientRect();
+      const curW = rect.width || (state.collapsed ? 268 : Math.min(maxAllowW, state.width));
+      const curH = rect.height || (state.collapsed ? 38 : Math.min(maxAllowH, state.height));
+
+      if (repositionForCorner && state.corner && !state.expanded) {
+        state.left = state.corner.includes('r') ? vw - curW - margin : margin;
+        state.top = state.corner.includes('b') ? vh - curH - margin : margin;
+      }
+
+      const maxLeft = Math.max(margin, vw - curW - margin);
+      const maxTop = Math.max(margin, vh - curH - margin);
+      state.left = Math.max(margin, Math.min(maxLeft, Math.round(state.left)));
+      state.top = Math.max(margin, Math.min(maxTop, Math.round(state.top)));
+
+      el.style.transform = 'none';
+      el.style.left = state.left + 'px';
+      el.style.top = state.top + 'px';
+      syncButtons();
+    };
+
+    this._applyModMenuLayout = applyLayout;
+
+    let dragging = false;
+    let dragOffX = 0;
+    let dragOffY = 0;
+    headerEl.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0 || e.target.closest('button')) return;
+      e.stopPropagation();
+      dragging = true;
+      const rect = el.getBoundingClientRect();
+      dragOffX = e.clientX - rect.left;
+      dragOffY = e.clientY - rect.top;
+      headerEl.style.cursor = 'grabbing';
+      headerEl.setPointerCapture?.(e.pointerId);
+    });
+    headerEl.addEventListener('pointermove', (e) => {
+      if (!dragging) return;
+      e.stopPropagation();
+      state.left = e.clientX - dragOffX;
+      state.top = e.clientY - dragOffY;
+      state.corner = null;
+      state.expanded = false;
+      applyLayout(false);
+    });
+    const endDrag = (e) => {
+      if (!dragging) return;
+      dragging = false;
+      headerEl.style.cursor = 'grab';
+      try { headerEl.releasePointerCapture?.(e.pointerId); } catch {}
+      saveState();
+    };
+    headerEl.addEventListener('pointerup', endDrag);
+    headerEl.addEventListener('pointercancel', endDrag);
+
+    headerEl.addEventListener('dblclick', (e) => {
+      if (e.target.closest('button')) return;
+      e.stopPropagation();
+      state.collapsed = !state.collapsed;
+      if (state.collapsed) state.expanded = false;
+      applyLayout(true);
+      saveState();
+    });
+
+    let resizing = false;
+    let rsStartX = 0;
+    let rsStartY = 0;
+    let rsStartW = 0;
+    let rsStartH = 0;
+    resizeEl.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0 || state.collapsed) return;
+      e.stopPropagation();
+      resizing = true;
+      const rect = el.getBoundingClientRect();
+      rsStartX = e.clientX;
+      rsStartY = e.clientY;
+      rsStartW = rect.width;
+      rsStartH = rect.height;
+      resizeEl.setPointerCapture?.(e.pointerId);
+    });
+    resizeEl.addEventListener('pointermove', (e) => {
+      if (!resizing) return;
+      e.stopPropagation();
+      const maxW = Math.max(minW, window.innerWidth - state.left - margin);
+      const maxH = Math.max(minH, window.innerHeight - state.top - margin);
+      state.width = Math.max(minW, Math.min(maxW, Math.round(rsStartW + (e.clientX - rsStartX))));
+      state.height = Math.max(minH, Math.min(maxH, Math.round(rsStartH + (e.clientY - rsStartY))));
+      state.expanded = false;
+      state.corner = null;
+      applyLayout(false);
+    });
+    const endResize = (e) => {
+      if (!resizing) return;
+      resizing = false;
+      try { resizeEl.releasePointerCapture?.(e.pointerId); } catch {}
+      saveState();
+    };
+    resizeEl.addEventListener('pointerup', endResize);
+    resizeEl.addEventListener('pointercancel', endResize);
+
+    for (const b of cornerBtns) {
+      b.addEventListener('click', (e) => {
+        e.stopPropagation();
+        state.corner = b.dataset.mmCorner;
+        state.expanded = false;
+        applyLayout(true);
+        saveState();
+      });
+    }
+
+    btnExpand?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (state.collapsed) {
+        state.collapsed = false;
+        state.expanded = true;
+      } else {
+        state.expanded = !state.expanded;
+      }
+      applyLayout(true);
+      saveState();
+    });
+
+    btnCollapse?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      state.collapsed = !state.collapsed;
+      if (state.collapsed) state.expanded = false;
+      applyLayout(true);
+      saveState();
+    });
+
+    btnClose?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this._modMenuOpen = false;
+      el.style.display = 'none';
+    });
+
+    el.addEventListener('dblclick', (e) => e.stopPropagation());
+    el.addEventListener('pointerup', (e) => e.stopPropagation());
+    window.addEventListener('resize', () => applyLayout(true));
+
+    applyLayout(true);
   }
 
   _appendModMenuSections() {
@@ -560,7 +874,7 @@ export class Game {
     this._modAnimGrid = document.createElement('div');
     Object.assign(this._modAnimGrid.style, {
       display: 'grid',
-      gridTemplateColumns: 'repeat(auto-fill, minmax(112px, 1fr))',
+      gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 104px), 1fr))',
       gap: '5px',
     });
     animSec.appendChild(this._modAnimGrid);
@@ -704,13 +1018,14 @@ export class Game {
     // Abrir/Fechar MODMENU com Shift + G
     if (this.input.consumeModMenuToggle()) {
       this._modMenuOpen = !this._modMenuOpen;
-      this._modMenuEl.style.display = this._modMenuOpen ? 'block' : 'none';
+      this._modMenuEl.style.display = this._modMenuOpen ? 'flex' : 'none';
       if (this._modMenuOpen && document.pointerLockElement) {
         this._ignoreNextUnlockPause = true;
         document.exitPointerLock();
       }
       if (this._modMenuOpen) {
         this._rebuildAnimPreviewGrid();
+        this._applyModMenuLayout?.(true);
       }
     }
   }
@@ -726,7 +1041,7 @@ export class Game {
   }
 
   _setupNightLantern() {
-    this._playerLantern = new THREE.PointLight(0xffb86c, 0, 12, 1.8);
+    this._playerLantern = new THREE.PointLight(0xffb464, 0, 15, 2.0);
     this._playerLantern.position.set(0, 1.45, 0.25);
     this.player.group.add(this._playerLantern);
   }
@@ -800,35 +1115,71 @@ export class Game {
     const effectiveSpeed = this._cycleEnabled ? baseSpeed * this._cycleSpeedMultiplier : 0;
     this.sky.setSpeed(effectiveSpeed);
 
-    // Ajusta a iluminação global baseada na posição do sol
-    const t = this.sky.time;
-    const sunHeight = Math.sin(t);
-    const nightFactor = this.sky._nightFactor ?? 0;
-
-    // Cor e intensidade da iluminação direcional (Sol)
-    if (this.sunLight) {
-      const sunIntensity = Math.max(0, sunHeight) * 1.85;
-      this.sunLight.intensity = sunIntensity;
-      this.sunDir.set(Math.cos(t) * 0.48, sunHeight, -0.67).normalize();
-    }
-
-    // Luar azulado mínimo para não ficar breu total à noite
-    if (this.hemiLight) {
-      this.hemiLight.intensity = THREE.MathUtils.lerp(0.92, 0.28, nightFactor);
-    }
-
-    // Reduz o reflexo do ambiente PBR à noite para metais e personagem não brilharem
-    if ('environmentIntensity' in this.scene) {
-      this.scene.environmentIntensity = THREE.MathUtils.lerp(0.48, 0.08, nightFactor);
-    }
-
-    // Lanterninha quente no personagem durante a noite
-    if (this._playerLantern) {
-      this._playerLantern.intensity = nightFactor * (3.2 + Math.sin(this.elapsed * 7.5) * 0.22);
-    }
-
     // Áudio: muda para modo noturno quando sol se põe
-    this.audio.setNightMode(sunHeight < -0.1);
+    const sunY = this.sky.currentSunDir?.y ?? Math.sin(this.sky.time);
+    this.audio.setNightMode(sunY < -0.06);
+  }
+
+  _syncLightingAndFog() {
+    const nightFactor = this.sky._nightFactor ?? 0;
+    const goldenFactor = this.sky._goldenFactor ?? 0;
+    const storm = this._windVisual ?? 0;
+
+    this.sunDir.copy(this.sky.currentSunDir);
+
+    // Alterna suavemente entre luz quente do sol e luar frio à noite (sem salto de sombra)
+    if (this.sunLight) {
+      if (this.sky.currentSunIntensity > 0.015) {
+        this._shadowLightDir.copy(this.sky.currentSunDir);
+        this.sunLight.color.copy(this.sky.currentSunColor);
+        this.sunLight.intensity = this.sky.currentSunIntensity;
+      } else {
+        const moonY = this.sky.currentMoonDir.y;
+        const moonArc = THREE.MathUtils.smoothstep(moonY, 0.04, 0.24) * (1.0 - storm * 0.65);
+        this._shadowLightDir.copy(this.sky.currentMoonDir);
+        this.sunLight.color.copy(this._moonLightColor);
+        this.sunLight.intensity = moonArc * 0.34;
+      }
+    }
+
+    // HemisphereLight céu/chão acompanhando cada fase do ciclo
+    if (this.hemiLight) {
+      this.hemiLight.color.copy(this.sky.currentHemiSkyColor);
+      this.hemiLight.groundColor.copy(this.sky.currentHemiGroundColor);
+      this.hemiLight.intensity =
+        THREE.MathUtils.lerp(0.88, 0.32, nightFactor) * (1.0 - goldenFactor * 0.08);
+    }
+
+    // Reflexo ambiente PBR acompanha dia/noite
+    if ('environmentIntensity' in this.scene) {
+      this.scene.environmentIntensity = THREE.MathUtils.lerp(0.46, 0.09, nightFactor);
+    }
+
+    // Neblina atmosférica azul-esverdeada alinhada ao horizonte para dar profundidade às montanhas
+    if (this.scene.fog) {
+      this.scene.fog.color.copy(this.sky.currentFogColor);
+      this.scene.background.copy(this.sky.currentFogColor);
+      const dayFog = THREE.MathUtils.lerp(0.0033, 0.0039, goldenFactor);
+      const baseDensity = THREE.MathUtils.lerp(dayFog, 0.0041, nightFactor);
+      this.scene.fog.density = THREE.MathUtils.lerp(
+        baseDensity,
+        this.settings.windBoundary.maxFogDensity,
+        storm
+      );
+    }
+
+    // Exposição sutilmente mais quente/aberta na golden hour e contida à noite
+    if (this.renderer) {
+      const dayExp = THREE.MathUtils.lerp(1.02, 1.07, goldenFactor);
+      this.renderer.toneMappingExposure = THREE.MathUtils.lerp(dayExp, 0.98, nightFactor);
+    }
+
+    // Lanterna do personagem equilibrada (não estoura o chão)
+    if (this._playerLantern) {
+      const lanternVis = THREE.MathUtils.smoothstep(nightFactor, 0.16, 0.85);
+      const flicker = Math.sin(this.elapsed * 7.2) * 0.12 + Math.sin(this.elapsed * 12.6) * 0.06;
+      this._playerLantern.intensity = lanternVis * (2.35 + flicker);
+    }
   }
 
   _updateFeedback(dt) {
@@ -853,13 +1204,13 @@ export class Game {
     this.audio.update(dt, this.elapsed, p.windStrength, this._getFireProximity());
     this.ocean.update(this.elapsed);
     this.landmark.update(this.elapsed, dt, this.camera);
-    this.props.update(this.elapsed, dt, Math.sin(this.sky.time));
+    this.props.update(this.elapsed, dt, this.sky.currentSunDir?.y ?? Math.sin(this.sky.time));
   }
 
   _updateSunFollow() {
     const p = this.player.position;
     this.sunLight.target.position.set(p.x, p.y, p.z);
-    this.sunLight.position.copy(this.sunLight.target.position).addScaledVector(this.sunDir, 95);
+    this.sunLight.position.copy(this.sunLight.target.position).addScaledVector(this._shadowLightDir, 95);
     this.sunLight.target.updateMatrixWorld();
   }
 
@@ -924,12 +1275,26 @@ export class Game {
     this._updateFeedback(dt);
     this.playerCamera.update(dt, this.player, this.input, this.terrain);
     this._updateCameraHud();
-    this._updateSunFollow();
-    this._updateFps();
     this._updateWindEffects(dt);
-
-    this.grass.update(this.elapsed, this.player.position);
     this.sky.update(dt, this.player.position);
+    this._syncLightingAndFog();
+    this._updateSunFollow();
+
+    this.grass.update(this.elapsed, this.player.position, {
+      playerVelocity: this.player.velocity,
+      stormIntensity: this._windVisual,
+      sunDir: this.sky.currentSunDir,
+      sunColor: this.sky.currentSunColor,
+      sunIntensity: this.sky.currentSunIntensity,
+      hemiSkyColor: this.sky.currentHemiSkyColor,
+      hemiGroundColor: this.sky.currentHemiGroundColor,
+      hemiIntensity: this.hemiLight?.intensity ?? 0.88,
+      goldenFactor: this.sky._goldenFactor ?? 0,
+      nightFactor: this.sky._nightFactor ?? 0,
+      fogColor: this.scene.fog.color,
+      fogDensity: this.scene.fog.density,
+      lantern: this._playerLantern,
+    });
     this.pollen.update(this.elapsed, this.player.position, dt, this._windVisual, this.sky._nightFactor ?? 0);
 
     const hasShake = this._windVisual > 0.01;
@@ -945,6 +1310,7 @@ export class Game {
     }
 
     this.renderer.render(this.scene, this.camera);
+    this._updateFps();
 
     if (hasShake) {
       this.camera.position.copy(this._camBasePos);

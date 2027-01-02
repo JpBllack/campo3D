@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 
 const damp = (k, dt) => 1 - Math.exp(-k * dt);
+const wrapAngle = (a) => Math.atan2(Math.sin(a), Math.cos(a));
 const MODEL_URL = './assets/models/finalmodeltravaler.glb';
 const TARGET_HEIGHT = 1.72;
 
@@ -127,16 +128,43 @@ export class Player {
     this.mixer = null;
     this.actions = {};
     this._idleVariants = [];
+    this._crouchIdleVariants = [];
+    this._idleHipsY = 0;
     this._activeAction = null;
     this._activeName = null;
     this._targetTimeScale = 1;
+    this._previewAnim = null;
 
     this._oneShotKind = null;
     this._oneShotLeft = 0;
     this._oneShotElapsed = 0;
 
     this._wasRunning = false;
+    this._wasMoving = false;
     this._movingIntent = false;
+    this._runStraightTimer = 0;
+    this._isSprinting = false;
+    this._crouching = false;
+    this._inCover = false;
+    this._coverVariant = 0;
+    this._lastSneakSide = 'left';
+    this._lastCoverSide = 'left';
+    this._jumpUpToggle = false;
+    this._nearObstacle = false;
+    this._turnMetrics = {};
+    this._turnSlot = null;
+    this._turnStartYaw = this.yaw;
+    this._turnTargetYaw = this.yaw;
+    this._turnDeltaYaw = 0;
+    this._turnTotalDur = 0.34;
+    this._turnElapsed = 0;
+    this._turnExitFadeActive = false;
+    this._turnExitFadeTime = 0;
+    this._turnExitFadeDur = 0.09;
+    this._turnExitBakedYaw = 0;
+    this._turnExitTargetYaw = this.yaw;
+    this._smoothGroundSpeed = 0;
+    this._tmpProbeVec = new THREE.Vector3();
     this._isJumping = false;
     this._jumpWindup = 0;
     this._airTime = 0;
@@ -357,7 +385,7 @@ export class Player {
 
     this.mixer = new THREE.AnimationMixer(model);
     this.mixer.addEventListener('finished', (e) => {
-      if (e.action === this._activeAction && this._oneShotKind) {
+      if (e.action === this._activeAction && this._oneShotKind && this._oneShotKind !== 'turn' && this._oneShotKind !== 'standToCover') {
         this._clearOneShot();
       }
     });
@@ -414,20 +442,35 @@ export class Player {
     this._targetTimeScale = timeScale;
 
     if (next === this._activeAction && !force) {
+      next.paused = false;
       return true;
     }
 
-    if (this._activeAction && this._activeAction !== next) {
-      this._activeAction.fadeOut(fade);
+    const prev = this._activeAction;
+    for (const item of Object.values(this.actions)) {
+      const act = item?.action;
+      if (act && act !== next && act !== prev) {
+        act.stop();
+      }
+    }
+    if (prev && prev !== next) {
+      if (fade > 0) prev.fadeOut(fade);
+      else prev.stop();
     }
 
     next.reset();
+    next.paused = false;
     next.enabled = true;
     next.setLoop(loop ? THREE.LoopRepeat : THREE.LoopOnce, loop ? Infinity : 1);
     next.clampWhenFinished = !loop;
+    if (timeScale < 0 && entry.clip?.duration) {
+      next.time = entry.clip.duration;
+    }
     next.timeScale = timeScale;
+    next.setEffectiveTimeScale(timeScale);
     next.setEffectiveWeight(1);
-    next.fadeIn(fade).play();
+    if (fade > 0) next.fadeIn(fade);
+    next.play();
 
     this._activeAction = next;
     this._activeName = name;
@@ -484,6 +527,7 @@ export class Player {
         this.mixer.setTime(0);
       }
       this.group.updateMatrixWorld(true);
+      this._idleHipsY = this._hips ? this._hips.getWorldPosition(this._tmpVec).y : 0;
 
       for (const ls of [this._legStates.left, this._legStates.right]) {
         if (ls.upLeg && ls.leg && ls.foot) {
@@ -496,9 +540,49 @@ export class Player {
         }
       }
 
-      for (const slot of ['walk', 'run', 'runFast', 'roll']) {
+      // Separa variacoes de idle agachadas para nao entrarem aleatoriamente em pe
+      this._crouchIdleVariants = [];
+      if (this._hips && this._idleHipsY > 0.2 && this._idleVariants.length > 0) {
+        const standing = [];
+        for (const key of this._idleVariants) {
+          const item = this.actions[key];
+          if (!item) continue;
+          const dur = Math.max(item.clip.duration, 0.1);
+          this.mixer.stopAllAction();
+          const a = item.action;
+          a.reset();
+          a.paused = false;
+          a.enabled = true;
+          a.setEffectiveWeight(1);
+          a.setEffectiveTimeScale(1);
+          a.setLoop(THREE.LoopRepeat, Infinity);
+          a.play();
+          this.mixer.setTime(dur * 0.35);
+          this.group.updateMatrixWorld(true);
+          const y1 = this._hips.getWorldPosition(this._tmpVec).y;
+          this.mixer.setTime(dur * 0.65);
+          this.group.updateMatrixWorld(true);
+          const y2 = this._hips.getWorldPosition(this._tmpVec).y;
+          const avgY = (y1 + y2) * 0.5;
+          if (avgY < this._idleHipsY * 0.86) {
+            this._crouchIdleVariants.push(key);
+          } else {
+            standing.push(key);
+          }
+        }
+        this._idleVariants = standing;
+      }
+
+      for (const slot of ['walk', 'run', 'runFast', 'roll', 'strafeLeft', 'strafeRight', 'strafeWalkLeft', 'strafeWalkRight', 'crouchSneakLeft', 'crouchSneakRight', 'coverSneakLeft', 'coverSneakRight']) {
         if (this.actions[slot]) {
           this._clipMetrics[slot] = this._measureClipMotion(slot);
+        }
+      }
+
+      this._turnMetrics = {};
+      for (const slot of ['turnLeft', 'turnLeft90', 'turnRight', 'turnRight90']) {
+        if (this.actions[slot]) {
+          this._turnMetrics[slot] = this._measureTurnYaw(slot);
         }
       }
     } finally {
@@ -517,10 +601,18 @@ export class Player {
 
   _measureClipMotion(slot) {
     const entry = this.actions[slot];
-    const fallbacks = { walk: 2.2, run: 4.8, runFast: 6.5, roll: 5.5 };
-    const boundsMap = { walk: [1.0, 5.5], run: [2.2, 10.5], runFast: [3.0, 13.0], roll: [2.0, 12.0] };
-    const fallback = fallbacks[slot] || 4.0;
-    const bounds = boundsMap[slot] || [1.0, 12.0];
+    const fallbacks = {
+      walk: 1.9, run: 4.4, runFast: 5.8, roll: 5.5,
+      strafeLeft: 4.2, strafeRight: 4.2, strafeWalkLeft: 2.0, strafeWalkRight: 2.0,
+      crouchSneakLeft: 1.5, crouchSneakRight: 1.5, coverSneakLeft: 1.4, coverSneakRight: 1.4,
+    };
+    const boundsMap = {
+      walk: [1.1, 3.8], run: [2.6, 7.6], runFast: [3.6, 9.6], roll: [2.0, 12.0],
+      strafeLeft: [2.2, 7.2], strafeRight: [2.2, 7.2], strafeWalkLeft: [1.1, 3.8], strafeWalkRight: [1.1, 3.8],
+      crouchSneakLeft: [0.85, 3.2], crouchSneakRight: [0.85, 3.2], coverSneakLeft: [0.75, 3.0], coverSneakRight: [0.75, 3.0],
+    };
+    const fallback = fallbacks[slot] || 3.8;
+    const bounds = boundsMap[slot] || [0.8, 9.6];
     const dur = Math.max(entry.clip.duration, 0.05);
     const lFoot = this._legStates.left.foot;
     const rFoot = this._legStates.right.foot;
@@ -539,7 +631,7 @@ export class Player {
     act.setLoop(THREE.LoopRepeat, Infinity);
     act.play();
 
-    const N = 28;
+    const N = 48;
     const samples = [];
     for (let i = 0; i <= N; i++) {
       const t = i === N ? Math.max(0, dur - 0.0005) : (i / N) * dur;
@@ -554,11 +646,17 @@ export class Player {
       }
       const lf = lFoot.getWorldPosition(this._ikV1);
       const lfx = lf.x; const lfy = lf.y; const lfz = lf.z;
-      const lContactY = lToe ? Math.min(lfy, lToe.getWorldPosition(this._ikV2).y) : lfy;
+      const lt = lToe ? lToe.getWorldPosition(this._ikV2) : null;
+      const ltx = lt ? lt.x : lfx; const lty = lt ? lt.y : lfy; const ltz = lt ? lt.z : lfz;
+      const lContactY = lt ? Math.min(lfy, lty) : lfy;
+
       const rf = rFoot.getWorldPosition(this._ikV1);
       const rfx = rf.x; const rfy = rf.y; const rfz = rf.z;
-      const rContactY = rToe ? Math.min(rfy, rToe.getWorldPosition(this._ikV2).y) : rfy;
-      samples.push({ t, hx, hz, lfx, lfy, lfz, lContactY, rfx, rfy, rfz, rContactY });
+      const rt = rToe ? rToe.getWorldPosition(this._ikV2) : null;
+      const rtx = rt ? rt.x : rfx; const rty = rt ? rt.y : rfy; const rtz = rt ? rt.z : rfz;
+      const rContactY = rt ? Math.min(rfy, rty) : rfy;
+
+      samples.push({ t, hx, hz, lfx, lfy, lfz, ltx, lty, ltz, lContactY, rfx, rfy, rfz, rtx, rty, rtz, rContactY });
     }
 
     const rootDist = Math.hypot(samples[N].hx - samples[0].hx, samples[N].hz - samples[0].hz);
@@ -567,43 +665,57 @@ export class Player {
 
     let minL = Infinity; let maxL = -Infinity;
     let minR = Infinity; let maxR = -Infinity;
-    let sumAbsX = 0; let sumAbsZ = 0;
-    for (let i = 0; i < N; i++) {
+    for (let i = 0; i <= N; i++) {
       const s = samples[i];
       if (s.lContactY < minL) minL = s.lContactY;
       if (s.lContactY > maxL) maxL = s.lContactY;
       if (s.rContactY < minR) minR = s.rContactY;
       if (s.rContactY > maxR) maxR = s.rContactY;
-      if (i > 0) {
-        const p = samples[i - 1];
-        sumAbsX += Math.abs((s.lfx - s.hx) - (p.lfx - p.hx)) + Math.abs((s.rfx - s.hx) - (p.rfx - p.hx));
-        sumAbsZ += Math.abs((s.lfz - s.hz) - (p.lfz - p.hz)) + Math.abs((s.rfz - s.hz) - (p.rfz - p.hz));
-      }
     }
-    const threshL = minL + Math.max(0.035, (maxL - minL) * 0.22);
-    const threshR = minR + Math.max(0.035, (maxR - minR) * 0.22);
-    const useZ = sumAbsZ >= sumAbsX;
-    const speeds = [];
+    const threshL = minL + Math.max(0.025, (maxL - minL) * 0.2);
+    const threshR = minR + Math.max(0.025, (maxR - minR) * 0.2);
+
+    // Detecta o eixo real de deslocamento do pe apoiado relativo ao quadril
+    const segs = [];
+    let sumVx = 0; let sumVz = 0;
+    const addSeg = (s0, s1, useToe, isLeft) => {
+      const segDt = s1.t - s0.t;
+      if (segDt < 0.001) return;
+      const x0 = useToe ? (isLeft ? s0.ltx : s0.rtx) : (isLeft ? s0.lfx : s0.rfx);
+      const z0 = useToe ? (isLeft ? s0.ltz : s0.rtz) : (isLeft ? s0.lfz : s0.rfz);
+      const x1 = useToe ? (isLeft ? s1.ltx : s1.rtx) : (isLeft ? s1.lfx : s1.rfx);
+      const z1 = useToe ? (isLeft ? s1.ltz : s1.rtz) : (isLeft ? s1.lfz : s1.rfz);
+      const vx = ((x1 - s1.hx) - (x0 - s0.hx)) / segDt;
+      const vz = ((z1 - s1.hz) - (z0 - s0.hz)) / segDt;
+      const mag = Math.hypot(vx, vz);
+      if (mag > 0.2) {
+        segs.push({ vx, vz, mag });
+        sumVx += vx;
+        sumVz += vz;
+      }
+    };
     for (let i = 0; i < N; i++) {
       const s0 = samples[i];
       const s1 = samples[i + 1];
-      const segDt = s1.t - s0.t;
-      if (segDt < 0.001) continue;
       if (s0.lContactY <= threshL && s1.lContactY <= threshL) {
-        const rel = useZ
-          ? ((s1.lfz - s1.hz) - (s0.lfz - s0.hz)) / segDt
-          : ((s1.lfx - s1.hx) - (s0.lfx - s0.hx)) / segDt;
-        if (Math.abs(rel) > 0.25) speeds.push(Math.abs(rel));
+        const useToeL = Boolean(lToe) && s0.lty <= s0.lfy + 0.02 && s1.lty <= s1.lfy + 0.02;
+        addSeg(s0, s1, useToeL, true);
       }
       if (s0.rContactY <= threshR && s1.rContactY <= threshR) {
-        const rel = useZ
-          ? ((s1.rfz - s1.hz) - (s0.rfz - s0.hz)) / segDt
-          : ((s1.rfx - s1.hx) - (s0.rfx - s0.hx)) / segDt;
-        if (Math.abs(rel) > 0.25) speeds.push(Math.abs(rel));
+        const useToeR = Boolean(rToe) && s0.rty <= s0.rfy + 0.02 && s1.rty <= s1.rfy + 0.02;
+        addSeg(s0, s1, useToeR, false);
       }
     }
+    const dirLen = Math.hypot(sumVx, sumVz);
+    const dirX = dirLen > 1e-4 ? sumVx / dirLen : 0;
+    const dirZ = dirLen > 1e-4 ? sumVz / dirLen : 0;
+    const speeds = [];
+    for (const seg of segs) {
+      const sp = dirLen > 1e-4 ? (seg.vx * dirX + seg.vz * dirZ) : seg.mag;
+      if (sp > 0.2) speeds.push(sp);
+    }
     speeds.sort((a, b) => a - b);
-    const stanceSpeed = speeds.length >= 2 ? speeds[Math.floor(speeds.length * 0.6)] : fallback;
+    const stanceSpeed = speeds.length >= 2 ? speeds[Math.floor(speeds.length * 0.5)] : fallback;
     const rawSpeed = hasRootMotion ? rootSpeed : stanceSpeed;
     const naturalSpeed = THREE.MathUtils.clamp(rawSpeed, bounds[0], bounds[1]);
     const stanceLift = Math.max(threshL - minL, threshR - minR);
@@ -622,20 +734,202 @@ export class Player {
     };
   }
 
+  _measureTurnYaw(slot) {
+    const entry = this.actions[slot];
+    if (!entry || !this._hips) {
+      return { yawDelta: 0, samples: [0, 0], duration: entry?.clip?.duration || 0.4 };
+    }
+    const dur = Math.max(entry.clip.duration, 0.05);
+    this.mixer.stopAllAction();
+    const act = entry.action;
+    act.reset();
+    act.paused = false;
+    act.enabled = true;
+    act.setEffectiveWeight(1);
+    act.setEffectiveTimeScale(1);
+    act.setLoop(THREE.LoopOnce, 1);
+    act.clampWhenFinished = true;
+    act.play();
+
+    const N = 16;
+    const samples = [];
+    const qStartInv = new THREE.Quaternion();
+    const qCurr = new THREE.Quaternion();
+    const dq = new THREE.Quaternion();
+    const fwd = new THREE.Vector3();
+
+    for (let i = 0; i <= N; i++) {
+      const t = i === N ? Math.max(0, dur - 0.001) : (i / N) * dur;
+      this.mixer.setTime(t);
+      this.group.updateMatrixWorld(true);
+      this._hips.getWorldQuaternion(qCurr);
+      if (i === 0) {
+        qStartInv.copy(qCurr).invert();
+        samples.push(0);
+      } else {
+        dq.copy(qCurr).multiply(qStartInv);
+        fwd.set(0, 0, 1).applyQuaternion(dq);
+        const raw = Math.atan2(fwd.x, fwd.z);
+        const prev = samples[samples.length - 1];
+        samples.push(prev + wrapAngle(raw - prev));
+      }
+    }
+    return { yawDelta: samples[N], samples, duration: dur };
+  }
+
+  _sampleTurnClipYaw(slot, normProgress) {
+    const tm = this._turnMetrics[slot];
+    if (!tm || !tm.samples || tm.samples.length < 2) return 0;
+    const p = THREE.MathUtils.clamp(normProgress, 0, 1);
+    const scaled = p * (tm.samples.length - 1);
+    const idx = Math.min(tm.samples.length - 2, Math.floor(scaled));
+    const frac = scaled - idx;
+    return THREE.MathUtils.lerp(tm.samples[idx], tm.samples[idx + 1], frac);
+  }
+
+  _detectNearObstacle(props, landmark, step) {
+    if (!props?.resolveCollisions && !landmark?.resolve) {
+      return { near: false, normalX: 0, normalZ: 0 };
+    }
+    const probeR = (this.settings?.player?.radius ?? 0.34) * 1.15;
+    const dist = 0.58;
+    const dirs = [
+      [Math.sin(this.yaw), Math.cos(this.yaw)],
+      [-Math.sin(this.yaw), -Math.cos(this.yaw)],
+      [Math.cos(this.yaw), -Math.sin(this.yaw)],
+      [-Math.cos(this.yaw), Math.sin(this.yaw)],
+    ];
+    const p = this._tmpProbeVec;
+    for (const [dx, dz] of dirs) {
+      const ox = this.position.x + dx * dist;
+      const oz = this.position.z + dz * dist;
+      p.set(ox, this.position.y, oz);
+      props?.resolveCollisions?.(p, probeR, step);
+      landmark?.resolve?.(p, probeR);
+      const pushX = p.x - ox;
+      const pushZ = p.z - oz;
+      const pushLen = Math.hypot(pushX, pushZ);
+      if (pushLen > 0.035) {
+        return { near: true, normalX: pushX / pushLen, normalZ: pushZ / pushLen };
+      }
+    }
+    return { near: false, normalX: 0, normalZ: 0 };
+  }
+
+  _startTurn(targetYaw, delta, { sharp = false } = {}) {
+    const isBig = Math.abs(delta) >= 1.15;
+    const wantLeft = delta > 0;
+    const primaryList = isBig
+      ? (wantLeft ? ['turnLeft90', 'turnLeft'] : ['turnRight90', 'turnRight'])
+      : (wantLeft ? ['turnLeft', 'turnLeft90'] : ['turnRight', 'turnRight90']);
+    const oppositeList = isBig
+      ? (wantLeft ? ['turnRight90', 'turnRight'] : ['turnLeft90', 'turnLeft'])
+      : (wantLeft ? ['turnRight', 'turnRight90'] : ['turnLeft', 'turnLeft90']);
+
+    let slot = primaryList.find((s) => Boolean(this.actions[s])) || oppositeList.find((s) => Boolean(this.actions[s])) || null;
+    if (slot) {
+      const tmCheck = this._turnMetrics[slot];
+      if (tmCheck && Math.abs(tmCheck.yawDelta) > 0.25 && tmCheck.yawDelta * delta < 0) {
+        const matchAlt = oppositeList.find((s) => {
+          const alt = this._turnMetrics[s];
+          return this.actions[s] && alt && alt.yawDelta * delta > 0;
+        });
+        if (matchAlt) slot = matchAlt;
+      }
+    }
+    const entry = slot ? this.actions[slot] : null;
+    if (!entry) return false;
+
+    const tm = this._turnMetrics[slot] || { yawDelta: 0, duration: entry.clip.duration || 0.6 };
+    const clipDur = Math.max(tm.duration || entry.clip.duration || 0.6, 0.16);
+    // Velocidade natural (1.0x) para deixar o turn/turn90 rolar inteiro sem cortar
+    const turnRate = sharp ? (clipDur > 0.9 ? 1.25 : 1.05) : (clipDur > 1.15 ? 1.18 : 1.0);
+
+    this._turnExitFadeActive = false;
+    this._turnSlot = slot;
+    this._turnStartYaw = this.yaw;
+    this._turnTargetYaw = targetYaw;
+    this._turnDeltaYaw = delta;
+    this._turnTotalDur = clipDur / turnRate;
+    this._turnElapsed = 0;
+    this._runStraightTimer = 0;
+    this._wasRunning = false;
+    const ok = this._playOneShot('turn', slot, { fade: 0.06, timeScale: turnRate });
+    if (ok) {
+      this._oneShotLeft = this._turnTotalDur + 0.5;
+    }
+    return ok;
+  }
+
+  _playEnterCover() {
+    const useAlt = this._coverVariant % 2 === 1 && Boolean(this.actions.standToCover2);
+    this._coverVariant = (this._coverVariant + 1) % 2;
+    const slot = useAlt ? 'standToCover2' : (this.actions.standToCover ? 'standToCover' : 'standToCover2');
+    this._inCover = true;
+    this._crouching = true;
+    this._runStraightTimer = 0;
+    this._isSprinting = false;
+    this._turnExitFadeActive = false;
+    if (slot && this.actions[slot]) {
+      this._playOneShot('standToCover', slot, { fade: 0.14, timeScale: 1.15 });
+    }
+  }
+
+  _playExitCover() {
+    const wasAlt = this._coverVariant === 0 && Boolean(this.actions.coverToStand2);
+    const slot = wasAlt ? 'coverToStand2' : (this.actions.coverToStand ? 'coverToStand' : 'coverToStand2');
+    this._inCover = false;
+    this._crouching = false;
+    if (slot && this.actions[slot]) {
+      this._playOneShot('coverToStand', slot, { fade: 0.12, timeScale: 1.25 });
+    }
+  }
+
+  _getSlotCadenceBounds(slot) {
+    if (slot === 'runFast') return [0.3, 1.78];
+    if (slot === 'run') return [0.3, 1.66];
+    if (slot === 'walk') return [0.3, 1.56];
+    if (slot === 'strafeLeft' || slot === 'strafeRight') return [0.3, 1.55];
+    return [0.3, 1.5];
+  }
+
+  _getSlotFallbackSpeed(slot) {
+    if (slot === 'walk') return 1.9;
+    if (slot === 'runFast') return 5.8;
+    if (slot === 'strafeWalkLeft' || slot === 'strafeWalkRight') return 2.0;
+    if (slot === 'strafeLeft' || slot === 'strafeRight') return 4.2;
+    if (slot === 'crouchSneakLeft' || slot === 'crouchSneakRight') return 1.5;
+    if (slot === 'coverSneakLeft' || slot === 'coverSneakRight') return 1.4;
+    return 4.4;
+  }
+
+  _getSyncedMaxSpeed(slot, cfgSpeed) {
+    const m = this._clipMetrics[slot];
+    if (!m?.measured) return cfgSpeed;
+    const [, maxCadence] = this._getSlotCadenceBounds(slot);
+    return Math.min(cfgSpeed, m.naturalSpeed * maxCadence);
+  }
+
   _computeLocomotionRate(slot, v) {
     const m = this._clipMetrics[slot];
-    const fallback = slot === 'walk' ? 2.2 : slot === 'runFast' ? 6.5 : 4.8;
-    const nat = Math.max(m?.naturalSpeed || fallback, 0.3);
+    const nat = Math.max(m?.naturalSpeed || this._getSlotFallbackSpeed(slot), 0.3);
+    const [minCadence, maxCadence] = this._getSlotCadenceBounds(slot);
     const rawRate = Math.max(v, 0.05) / nat;
-    const cadence = THREE.MathUtils.clamp(rawRate, 0.68, 1.48);
-    const stride = THREE.MathUtils.clamp(rawRate / cadence, 0.68, 1.35);
+    const cadence = THREE.MathUtils.clamp(rawRate, minCadence, maxCadence);
+    const stride = THREE.MathUtils.clamp(rawRate / cadence, 0.85, 1.15);
     return { rawRate, cadence, stride, naturalSpeed: nat };
   }
 
   getLocomotionStats() {
     return {
       clipMetrics: this._clipMetrics,
+      turnMetrics: this._turnMetrics,
+      idleVariants: this._idleVariants,
+      crouchIdleVariants: this._crouchIdleVariants,
       active: this._activeName,
+      crouching: this._crouching,
+      inCover: this._inCover,
+      sprinting: this._isSprinting,
       cadence: Number(this._lastCadence.toFixed(2)),
       stride: Number(this._strideScale.toFixed(2)),
     };
@@ -989,11 +1283,20 @@ export class Player {
 
   previewAnimation(state) {
     if (!this.mixer || !this.actions[state]) return false;
-    const oneShots = ['runStop', 'jump', 'roll', 'land'];
-    if (oneShots.includes(state)) {
-      return this._playOneShot(state, state, { fade: 0.1, timeScale: 1 });
-    }
+    this._clearOneShot();
+    this._crouching = false;
+    this._inCover = false;
+    this._isSprinting = false;
+    this._runStraightTimer = 0;
+    this._turnExitFadeActive = false;
+    this._previewAnim = state;
+    this._idleTimer = 0;
     return this._playAction(state, { fade: 0.14, loop: true, timeScale: 1, force: true });
+  }
+
+  stopPreview() {
+    this._previewAnim = null;
+    this._clearOneShot();
   }
 
   async loadWeaponTier(slot, tier) {
@@ -1034,8 +1337,71 @@ export class Player {
     const { x, z } = input.getMoveAxes();
     const len = Math.hypot(x, z);
     const wantsRun = input.isRunning();
-    const speed = wantsRun ? cfg.runSpeed : cfg.walkSpeed;
+    const isStrafeLocked = Boolean(input.isStrafing?.() || input.isBlocking?.());
+    const isDiagonalInput = Math.abs(x) > 0 && Math.abs(z) > 0;
+    const step = cfg.stepHeight ?? 0.45;
     this._movingIntent = len > 0;
+
+    const obsCheck = this._detectNearObstacle(props, landmark, step);
+    this._nearObstacle = obsCheck.near;
+
+    if (input.consumeCrouchToggle?.() && this.grounded && this._dodgeTimer <= 0) {
+      this._previewAnim = null;
+      if (this._inCover) {
+        this._playExitCover();
+      } else if (this._crouching) {
+        this._crouching = false;
+      } else if (this._nearObstacle) {
+        this._playEnterCover();
+      } else {
+        this._crouching = true;
+        this._runStraightTimer = 0;
+        this._isSprinting = false;
+      }
+    }
+    if (input.consumeCoverToggle?.() && this.grounded && this._dodgeTimer <= 0) {
+      this._previewAnim = null;
+      if (this._inCover) {
+        this._playExitCover();
+      } else {
+        this._playEnterCover();
+      }
+    }
+
+    // Escalada natural para RunFast apos corrida continua (incluindo diagonais) ou duplo toque em W
+    const canSprint = this.grounded && wantsRun && len > 0 && !this._crouching && !this._inCover && !isStrafeLocked && this._oneShotKind !== 'turn';
+    if (canSprint) {
+      this._runStraightTimer += dt;
+    } else {
+      this._runStraightTimer = 0;
+    }
+    this._isSprinting = canSprint && (Boolean(input.isSprintBoost?.()) || this._runStraightTimer >= 0.38);
+
+    const rawBaseSpeed = this._inCover
+      ? (cfg.coverSpeed ?? 1.9)
+      : this._crouching
+        ? (cfg.crouchSpeed ?? 2.1)
+        : this._isSprinting
+          ? (cfg.sprintSpeed ?? 9.2)
+          : wantsRun
+            ? cfg.runSpeed
+            : cfg.walkSpeed;
+    let moveSlot = wantsRun ? 'run' : 'walk';
+    if (this._inCover) {
+      moveSlot = x > 0 ? 'coverSneakRight' : 'coverSneakLeft';
+    } else if (this._crouching) {
+      moveSlot = x > 0 ? 'crouchSneakRight' : 'crouchSneakLeft';
+    } else if (isStrafeLocked && x !== 0) {
+      moveSlot = wantsRun
+        ? (x < 0 ? 'strafeLeft' : 'strafeRight')
+        : (x < 0 ? 'strafeWalkLeft' : 'strafeWalkRight');
+    } else if (this._isSprinting && this.actions.runFast) {
+      moveSlot = 'runFast';
+    } else if (wantsRun && !this.actions.run && this.actions.runFast) {
+      moveSlot = 'runFast';
+    }
+    const syncedCap = this._getSyncedMaxSpeed(moveSlot, rawBaseSpeed);
+    const speed = isStrafeLocked && !this._crouching && !this._inCover ? Math.min(rawBaseSpeed * 0.92, syncedCap) : syncedCap;
 
     let dirX = 0;
     let dirZ = 0;
@@ -1064,6 +1430,15 @@ export class Player {
     this._dodgeCooldown = Math.max(0, this._dodgeCooldown - dt);
     const wantsDodge = Boolean(input.consumeRoll?.());
     if (wantsDodge && this.grounded && this._dodgeTimer <= 0 && this._dodgeCooldown <= 0 && this._jumpWindup <= 0) {
+      this._previewAnim = null;
+      this._crouching = false;
+      this._inCover = false;
+      this._isSprinting = false;
+      this._runStraightTimer = 0;
+      this._turnExitFadeActive = false;
+      if (this._oneShotKind === 'turn') {
+        this.yaw = this._turnTargetYaw;
+      }
       this._dodgeDirX = len > 0 ? dirX : Math.sin(this.yaw);
       this._dodgeDirZ = len > 0 ? dirZ : Math.cos(this.yaw);
       this.yaw = Math.atan2(this._dodgeDirX, this._dodgeDirZ);
@@ -1090,20 +1465,29 @@ export class Player {
       const curDodgeSpeed = THREE.MathUtils.lerp(endSpeed, this._dodgeSpeed, ease);
       this.velocity.x = this._dodgeDirX * curDodgeSpeed;
       this.velocity.z = this._dodgeDirZ * curDodgeSpeed;
+    } else if (this._oneShotKind === 'turn' && this.grounded) {
+      // Mantem os pes plantados no chao enquanto executa o giro completo no lugar
+      const a = damp(22, dt);
+      this.velocity.x += (0 - this.velocity.x) * a;
+      this.velocity.z += (0 - this.velocity.z) * a;
+      if (Math.hypot(this.velocity.x, this.velocity.z) < 0.05) {
+        this.velocity.x = 0;
+        this.velocity.z = 0;
+      }
     } else if (len > 0) {
       const curH = Math.hypot(this.velocity.x, this.velocity.z);
       const dot = curH > 0.4 ? (this.velocity.x * dirX + this.velocity.z * dirZ) / curH : 1;
-      const turnBoost = dot < 0.35 ? 1.55 : 1.0;
-      const accelRate = (this.grounded ? 19 : 6.2) * turnBoost;
+      const turnBoost = dot < 0.35 ? 1.35 : 1.0;
+      const accelRate = (this.grounded ? 21 : 6.2) * turnBoost;
       const a = damp(accelRate, dt);
       this.velocity.x += (tx - this.velocity.x) * a;
       this.velocity.z += (tz - this.velocity.z) * a;
     } else {
-      const decelRate = this.grounded ? 24 : 2.8;
+      const decelRate = !this.grounded ? 2.8 : (this._oneShotKind === 'runStop' ? 10.5 : 22);
       const a = damp(decelRate, dt);
       this.velocity.x += (0 - this.velocity.x) * a;
       this.velocity.z += (0 - this.velocity.z) * a;
-      if (this.grounded && Math.hypot(this.velocity.x, this.velocity.z) < 0.08) {
+      if (this.grounded && Math.hypot(this.velocity.x, this.velocity.z) < 0.06) {
         this.velocity.x = 0;
         this.velocity.z = 0;
       }
@@ -1113,18 +1497,32 @@ export class Player {
     const horizSpeedBeforeJump = Math.hypot(this.velocity.x, this.velocity.z);
     const canJump = (this.grounded || this._coyoteTimer > 0) && this._jumpWindup <= 0 && this._dodgeTimer <= 0;
     if (this._jumpBufferTimer > 0 && canJump) {
+      const wasCrouched = this._crouching || this._inCover;
+      this._previewAnim = null;
+      this._crouching = false;
+      this._inCover = false;
+      this._turnExitFadeActive = false;
+      if (this._oneShotKind === 'turn') {
+        this.yaw = this._turnTargetYaw;
+      }
       this._jumpBufferTimer = 0;
       this._coyoteTimer = 0;
       this._jumpWindup = horizSpeedBeforeJump > cfg.walkSpeed * 0.9 ? 0.032 : 0.045;
       this._squashVel = -1.2;
-      if (horizSpeedBeforeJump > cfg.walkSpeed * 0.9 && this.actions.jumpRun) {
+      if (horizSpeedBeforeJump > cfg.walkSpeed * 0.85 && this.actions.jumpRun) {
         this._playOneShot('jump', 'jumpRun', { fade: 0.1, timeScale: 1.05 });
-      } else if (this.actions.jumpIdle) {
-        this._playOneShot('jump', 'jumpIdle', { fade: 0.1, timeScale: 1.0 });
-      } else if (this.actions.jump) {
+      } else if (horizSpeedBeforeJump > 0.7 && this.actions.jump) {
         this._playOneShot('jump', 'jump', { fade: 0.1, timeScale: 1.0 });
+      } else if ((wasCrouched || this._nearObstacle || (z > 0 && this._jumpUpToggle)) && this.actions.jumpUp) {
+        this._jumpUpToggle = !this._jumpUpToggle;
+        this._playOneShot('jump', 'jumpUp', { fade: 0.1, timeScale: 1.05 });
+      } else if (this.actions.jumpIdle) {
+        if (z > 0) this._jumpUpToggle = !this._jumpUpToggle;
+        this._playOneShot('jump', 'jumpIdle', { fade: 0.1, timeScale: 1.0 });
       } else if (this.actions.jumpUp) {
         this._playOneShot('jump', 'jumpUp', { fade: 0.1, timeScale: 1.0 });
+      } else if (this.actions.jump) {
+        this._playOneShot('jump', 'jump', { fade: 0.1, timeScale: 1.0 });
       }
     }
 
@@ -1147,10 +1545,11 @@ export class Player {
       }
     }
 
+    const prevPosX = pos.x;
+    const prevPosZ = pos.z;
     this.velocity.y -= cfg.gravity * gravMult * dt;
     pos.addScaledVector(this.velocity, dt);
 
-    const step = cfg.stepHeight ?? 0.45;
     props.resolveCollisions(pos, cfg.radius, step);
     landmark?.resolve?.(pos, cfg.radius);
     const limit = this.terrain.getHalfLimit();
@@ -1170,6 +1569,8 @@ export class Player {
     }
 
     const horizSpeed = Math.hypot(this.velocity.x, this.velocity.z);
+    const actualGroundSpeed = Math.hypot(pos.x - prevPosX, pos.z - prevPosZ) / safeDt;
+    this._smoothGroundSpeed += (actualGroundSpeed - this._smoothGroundSpeed) * damp(22, dt);
     if (!this.grounded) {
       this._airTime += dt;
       this._minFallVelY = Math.min(this._minFallVelY, this.velocity.y);
@@ -1181,10 +1582,11 @@ export class Player {
       this._isJumping = false;
 
       const hardDrop = this._airTime > 0.68 || this._minFallVelY < -11.5;
+      const medDrop = this._airTime > 0.42 || this._minFallVelY < -8.0;
       if (hardDrop && this._movingIntent && horizSpeed > cfg.walkSpeed * 0.6 && this.actions.roll) {
         this._playOneShot('roll', 'roll', { fade: 0.1, timeScale: 1.15 });
-      } else if (hardDrop && this.actions.land) {
-        this._playOneShot('land', 'land', { fade: 0.08, timeScale: 1.1 });
+      } else if ((hardDrop || medDrop) && this.actions.land) {
+        this._playOneShot('land', 'land', { fade: 0.08, timeScale: hardDrop ? 1.05 : 1.35 });
       } else if (this._oneShotKind === 'jump') {
         this._clearOneShot();
       }
@@ -1200,54 +1602,153 @@ export class Player {
     const accelForward = dvx * fwdX + dvz * fwdZ;
     this._prevVel.copy(this.velocity);
 
-    this._animate(dt, safeDt, horizSpeed, wantsRun, accelForward, props, step, floor - ground);
+    this._animate(
+      dt, safeDt, horizSpeed, wantsRun, accelForward, props, step, floor - ground,
+      { cameraYaw, x, z, dirX, dirZ, isStrafeLocked, isDiagonalInput, obsCheck, groundSpeed: this._smoothGroundSpeed }
+    );
   }
 
-  _animate(dt, safeDt, v, wantsRun, accelForward, props, step, floorOffset) {
+  _animate(dt, safeDt, v, wantsRun, accelForward, props, step, floorOffset, ctx = {}) {
     const cfg = this.settings.player;
-    const moving = v > 0.35;
-    const running = wantsRun && v > cfg.walkSpeed * 0.9;
+    const cameraYaw = ctx.cameraYaw ?? 0;
+    const moveX = ctx.x ?? 0;
+    const moveZ = ctx.z ?? 0;
+    const dirX = ctx.dirX ?? 0;
+    const dirZ = ctx.dirZ ?? 0;
+    const isStrafeLocked = Boolean(ctx.isStrafeLocked);
+    const obsCheck = ctx.obsCheck || { near: false, normalX: 0, normalZ: 0 };
+    const groundSpeed = ctx.groundSpeed ?? v;
+    const camFwdYaw = wrapAngle(cameraYaw + Math.PI);
+    const hasMoveDir = Math.hypot(dirX, dirZ) > 0.1;
+    const targetMoveYaw = hasMoveDir ? Math.atan2(dirX, dirZ) : this.yaw;
 
+    const walkNatural = this._clipMetrics.walk?.naturalSpeed || 1.9;
+    const moving = v > 0.28 || groundSpeed > 0.25;
+    const running = wantsRun && !this._crouching && !this._inCover && v > Math.min(cfg.walkSpeed * 0.85, walkNatural * 1.15);
+    // Strafe travado na camera apenas ao segurar Botao Direito ou R; diagonais livres correm na propria direcao
+    const useStrafeOrient = this.grounded && !this._crouching && !this._inCover && this._dodgeTimer <= 0 && isStrafeLocked && (this._movingIntent || moving);
+
+    if (this._movingIntent) {
+      this._previewAnim = null;
+    }
+
+    // Detecta disparo de turn / turn90 a partir do parado ou inversao brusca
+    const turnable =
+      this.grounded &&
+      !this._previewAnim &&
+      !this._crouching &&
+      !this._inCover &&
+      !this._turnExitFadeActive &&
+      this._dodgeTimer <= 0 &&
+      this._oneShotKind !== 'turn' &&
+      this._oneShotKind !== 'roll' &&
+      this._oneShotKind !== 'jump' &&
+      this._oneShotKind !== 'standToCover' &&
+      this._oneShotKind !== 'coverToStand';
+
+    if (turnable && this._movingIntent && hasMoveDir && !useStrafeOrient) {
+      const delta = wrapAngle(targetMoveYaw - this.yaw);
+      const absDelta = Math.abs(delta);
+      const startingFromRest = !this._wasMoving && v < 2.2;
+      const sharpReverse = this._wasMoving && v > 2.0 && absDelta >= 2.25;
+      if ((startingFromRest && absDelta >= 0.48) || sharpReverse) {
+        this._startTurn(targetMoveYaw, delta, { sharp: sharpReverse });
+      }
+    } else if (turnable && !this._movingIntent && isStrafeLocked) {
+      const delta = wrapAngle(camFwdYaw - this.yaw);
+      if (Math.abs(delta) >= 0.52) {
+        this._startTurn(camFwdYaw, delta, { sharp: false });
+      }
+    }
+
+    // Atualiza curva de giro completa (100%) e mantem o personagem virado para _turnTargetYaw ao sair
     this._prevYaw = this.yaw;
+    let turnCompletedThisFrame = false;
+    let turnExitFade = 0.16;
+    if (this._oneShotKind === 'turn') {
+      this._turnElapsed += dt;
+      const p = THREE.MathUtils.clamp(this._turnElapsed / Math.max(this._turnTotalDur, 0.01), 0, 1);
+      const clipYaw = this._sampleTurnClipYaw(this._turnSlot, p);
+      this.yaw = wrapAngle(this._turnStartYaw + this._turnDeltaYaw * p - clipYaw);
+      if (this._turnElapsed >= this._turnTotalDur) {
+        turnCompletedThisFrame = true;
+        turnExitFade = this._movingIntent ? 0.14 : 0.18;
+        this._turnExitFadeActive = true;
+        this._turnExitFadeTime = 0;
+        this._turnExitFadeDur = turnExitFade;
+        this._turnExitBakedYaw = this._sampleTurnClipYaw(this._turnSlot, 1.0);
+        this._turnExitTargetYaw = this._turnTargetYaw;
+        this._clearOneShot();
+      }
+    }
+    if (this._turnExitFadeActive) {
+      this._turnExitFadeTime += dt;
+      const w = Math.min(1, this._turnExitFadeTime / Math.max(this._turnExitFadeDur, 0.01));
+      this.yaw = wrapAngle(this._turnExitTargetYaw - (1 - w) * this._turnExitBakedYaw);
+      if (w >= 1) {
+        this.yaw = this._turnExitTargetYaw;
+        this._turnExitFadeActive = false;
+      }
+    } else if (this._oneShotKind !== 'turn') {
+      if (this._inCover && obsCheck.near && (this._movingIntent || moving)) {
+        const wallYaw = Math.atan2(-obsCheck.normalX, -obsCheck.normalZ);
+        this.yaw += wrapAngle(wallYaw - this.yaw) * damp(10, dt);
+      } else if (useStrafeOrient) {
+        this.yaw += wrapAngle(camFwdYaw - this.yaw) * damp(14, dt);
+      } else if (moving && v > 0.3) {
+        const target = Math.atan2(this.velocity.x, this.velocity.z);
+        const turnSpeed = this._dodgeTimer > 0 ? 22 : (this._crouching ? 12 : 16);
+        this.yaw += wrapAngle(target - this.yaw) * damp(turnSpeed, dt);
+      }
+    }
+
     if (moving) {
-      const target = Math.atan2(this.velocity.x, this.velocity.z);
-      const turnSpeed = this._dodgeTimer > 0 ? 22 : 17;
-      this.yaw += Math.atan2(Math.sin(target - this.yaw), Math.cos(target - this.yaw)) * damp(turnSpeed, dt);
       const before = Math.sin(this.phase);
       this.phase += dt * (4 + v * 1.25);
-      const silentOneShot = this._oneShotKind === 'roll' || this._oneShotKind === 'land' || this._oneShotKind === 'runStop';
+      const silentOneShot = this._oneShotKind === 'roll' || this._oneShotKind === 'land' || this._oneShotKind === 'runStop' || this._oneShotKind === 'turn';
       if (this.grounded && !silentOneShot && before * Math.sin(this.phase) < 0) {
         this.stepped = true;
       }
     }
 
-    const rawYawRate = Math.atan2(Math.sin(this.yaw - this._prevYaw), Math.cos(this.yaw - this._prevYaw)) / safeDt;
+    const rawYawRate = wrapAngle(this.yaw - this._prevYaw) / safeDt;
     this._yawRate += (THREE.MathUtils.clamp(rawYawRate, -6, 6) - this._yawRate) * damp(14, dt);
 
     if (this._oneShotKind) {
       this._oneShotElapsed += dt;
       this._oneShotLeft -= dt;
-      if (this._oneShotLeft <= 0) this._clearOneShot();
+      if (this._oneShotLeft <= 0) {
+        const endedKind = this._oneShotKind;
+        this._clearOneShot();
+        if (endedKind === 'standToCover' && this._inCover && this._crouchIdleVariants.length > 0) {
+          this._playAction(this._crouchIdleVariants[0], { fade: 0.18, loop: true, timeScale: 1 });
+        }
+      }
     }
 
     // Parada brusca de corrida -> RunStop
-    if (this.grounded && this._movingIntent && running) {
+    if (this.grounded && this._movingIntent && running && !this._crouching && !this._inCover) {
       this._wasRunning = true;
     } else if (
       this.grounded &&
       !this._movingIntent &&
       this._wasRunning &&
+      !this._crouching &&
+      !this._inCover &&
       !this._oneShotKind &&
+      !this._previewAnim &&
       this.actions.runStop
     ) {
       this._wasRunning = false;
-      this._playOneShot('runStop', 'runStop', { fade: 0.12, timeScale: 1.15 });
+      this._playOneShot('runStop', 'runStop', { fade: 0.1, timeScale: 1.18 });
     } else if (!this.grounded || (!this._movingIntent && v < 0.25)) {
       this._wasRunning = false;
     }
 
     if (this.mixer) {
       if (!this.grounded) {
+        this._previewAnim = null;
+        this._turnExitFadeActive = false;
         this._idleTimer = 0;
         const canSwitchToFall =
           this._oneShotKind !== 'jump' ||
@@ -1257,39 +1758,107 @@ export class Player {
           this._playAction('fall', { fade: 0.24, loop: true, timeScale: 1 });
         }
       } else {
-        // Permite sair de landing/runStop/idleVar na hora ao apertar movimento
         const canInterrupt =
           this._oneShotKind === 'runStop' ||
           this._oneShotKind === 'idleVar' ||
           (this._oneShotKind === 'land' && this._oneShotElapsed > 0.16) ||
+          (this._oneShotKind === 'coverToStand' && this._oneShotElapsed > 0.18) ||
+          (this._oneShotKind === 'standToCover' && this._oneShotElapsed > 0.2) ||
           (this._oneShotKind === 'roll' && this._dodgeTimer <= 0 && this._oneShotElapsed > 0.38);
 
-        if (this._movingIntent && moving) {
+        const wantsMoveAnim = (this._movingIntent && (moving || turnCompletedThisFrame || this._turnExitFadeActive));
+        if (wantsMoveAnim) {
           this._idleTimer = 0;
           if (!this._oneShotKind || canInterrupt) {
             this._clearOneShot();
-            if (running && this.actions.run) {
-              const sync = this._computeLocomotionRate('run', v);
+            const fadeIn = turnCompletedThisFrame ? turnExitFade : 0.16;
+            const syncSpeed = Math.max(groundSpeed, turnCompletedThisFrame ? 0.6 : 0.05);
+            if (this._inCover) {
+              if (moveX < 0) this._lastCoverSide = 'left';
+              else if (moveX > 0) this._lastCoverSide = 'right';
+              const slot = this._lastCoverSide === 'left'
+                ? (this.actions.coverSneakLeft ? 'coverSneakLeft' : 'coverSneakRight')
+                : (this.actions.coverSneakRight ? 'coverSneakRight' : 'coverSneakLeft');
+              if (slot && this.actions[slot]) {
+                const sync = this._computeLocomotionRate(slot, syncSpeed);
+                this._targetStrideScale = 1;
+                this._playAction(slot, { fade: 0.18, loop: true, timeScale: sync.cadence });
+              }
+            } else if (this._crouching) {
+              if (moveX < 0) this._lastSneakSide = 'left';
+              else if (moveX > 0) this._lastSneakSide = 'right';
+              const slot = this._lastSneakSide === 'left'
+                ? (this.actions.crouchSneakLeft ? 'crouchSneakLeft' : 'crouchSneakRight')
+                : (this.actions.crouchSneakRight ? 'crouchSneakRight' : 'crouchSneakLeft');
+              if (slot && this.actions[slot]) {
+                const sync = this._computeLocomotionRate(slot, syncSpeed);
+                this._targetStrideScale = 1;
+                this._playAction(slot, { fade: 0.18, loop: true, timeScale: sync.cadence });
+              }
+            } else if (useStrafeOrient && moveX !== 0) {
+              const strafeSlot = running
+                ? (moveX < 0 ? 'strafeLeft' : 'strafeRight')
+                : (moveX < 0 ? 'strafeWalkLeft' : 'strafeWalkRight');
+              const fallbackSlot = running ? 'run' : 'walk';
+              const slot = this.actions[strafeSlot] ? strafeSlot : fallbackSlot;
+              const sync = this._computeLocomotionRate(slot, syncSpeed);
               this._targetStrideScale = sync.stride;
-              this._playAction('run', { fade: 0.2, loop: true, timeScale: sync.cadence });
-            } else if (running && this.actions.runFast) {
-              const sync = this._computeLocomotionRate('runFast', v);
+              this._playAction(slot, { fade: fadeIn, loop: true, timeScale: sync.cadence });
+            } else if (useStrafeOrient && moveZ < 0 && moveX === 0) {
+              const slot = running && this.actions.run ? 'run' : 'walk';
+              const sync = this._computeLocomotionRate(slot, syncSpeed);
+              this._targetStrideScale = 1;
+              this._playAction(slot, { fade: fadeIn, loop: true, timeScale: -sync.cadence });
+            } else if (this._isSprinting && this.actions.runFast) {
+              const sync = this._computeLocomotionRate('runFast', syncSpeed);
               this._targetStrideScale = sync.stride;
               this._playAction('runFast', { fade: 0.2, loop: true, timeScale: sync.cadence });
+            } else if (running && this.actions.run) {
+              const sync = this._computeLocomotionRate('run', syncSpeed);
+              this._targetStrideScale = sync.stride;
+              this._playAction('run', { fade: fadeIn, loop: true, timeScale: sync.cadence });
+            } else if (running && this.actions.runFast) {
+              const sync = this._computeLocomotionRate('runFast', syncSpeed);
+              this._targetStrideScale = sync.stride;
+              this._playAction('runFast', { fade: fadeIn, loop: true, timeScale: sync.cadence });
             } else if (this.actions.walk) {
-              const sync = this._computeLocomotionRate('walk', v);
+              const sync = this._computeLocomotionRate('walk', syncSpeed);
               this._targetStrideScale = sync.stride;
-              this._playAction('walk', { fade: 0.18, loop: true, timeScale: sync.cadence });
+              this._playAction('walk', { fade: fadeIn, loop: true, timeScale: sync.cadence });
             } else if (this.actions.run) {
-              const sync = this._computeLocomotionRate('run', v);
+              const sync = this._computeLocomotionRate('run', syncSpeed);
               this._targetStrideScale = sync.stride;
-              this._playAction('run', { fade: 0.18, loop: true, timeScale: sync.cadence });
+              this._playAction('run', { fade: fadeIn, loop: true, timeScale: sync.cadence });
             }
+          }
+        } else if (this._previewAnim && this.actions[this._previewAnim]) {
+          this._targetStrideScale = 1;
+          if (this._activeName !== this._previewAnim) {
+            this._playAction(this._previewAnim, { fade: 0.14, loop: true, timeScale: 1, force: true });
           }
         } else if (!this._oneShotKind) {
           this._targetStrideScale = 1;
-          if (this._activeName !== 'idle') {
-            this._playAction('idle', { fade: 0.28, loop: true, timeScale: 1 });
+          if (this._inCover || this._crouching) {
+            if (this._crouchIdleVariants.length > 0) {
+              const idleKey = this._crouchIdleVariants[0];
+              if (this._activeName !== idleKey) {
+                this._playAction(idleKey, { fade: 0.22, loop: true, timeScale: 1 });
+              }
+            } else {
+              const poseKey = this._inCover
+                ? (this.actions.standToCover ? 'standToCover' : 'coverSneakLeft')
+                : (this.actions.crouchSneakLeft ? 'crouchSneakLeft' : 'standToCover');
+              if (poseKey && this.actions[poseKey] && this._activeName !== poseKey) {
+                this._playAction(poseKey, { fade: 0.2, loop: false, timeScale: 1 });
+                const act = this.actions[poseKey].action;
+                act.time = this._inCover ? Math.max(0, this.actions[poseKey].clip.duration - 0.02) : 0.05;
+                act.paused = true;
+              } else if (this._activeAction && this._activeName === poseKey) {
+                this._activeAction.paused = true;
+              }
+            }
+          } else if (this._activeName !== 'idle') {
+            this._playAction('idle', { fade: turnCompletedThisFrame ? turnExitFade : 0.22, loop: true, timeScale: 1 });
             this._idleTimer = 0;
           } else if (this._idleVariants.length > 0) {
             this._idleTimer += dt;
@@ -1303,14 +1872,19 @@ export class Player {
         }
       }
 
+      this._wasMoving = this._movingIntent;
+
       if (!this.grounded || this._oneShotKind) {
         this._targetStrideScale = 1;
       }
 
-      // Inertialization firme no ritmo da passada (acompanha velocidade real sem patinar)
+      // Acompanha de perto a velocidade real pos-colisao para eliminar deslize no chao
       if (this._activeAction && !this._oneShotKind) {
         const curRate = this._activeAction.getEffectiveTimeScale();
-        const nextRate = curRate + (this._targetTimeScale - curRate) * damp(14, dt);
+        const signFlip = curRate * this._targetTimeScale < 0;
+        const nextRate = signFlip
+          ? this._targetTimeScale
+          : curRate + (this._targetTimeScale - curRate) * damp(28, dt);
         this._activeAction.setEffectiveTimeScale(nextRate);
         this._lastCadence = nextRate;
       }
