@@ -32,8 +32,8 @@ export const SETTINGS = {
     cloudCount: 16,
     time: {
       // Ciclo dia/noite em radianos: 0 = amanhecer, π/2 = meio-dia, π = pôr do sol, 3π/2 = meia-noite
-      // Duração do dia completo = 2π / speed. 0.05 ≈ 2 minutos por ciclo.
-      speed: 0.05, // radianos por segundo (base)
+      // Duração do dia completo = 2π / speed. 0.022 ≈ 4.7 minutos por ciclo.
+      speed: 0.022, // radianos por segundo (base)
     },
   },
 
@@ -105,12 +105,12 @@ export const SETTINGS = {
   },
 
   windBoundary: {
-    startRadius: 192,
-    maxRadius: 238,
-    pushSpeed: 14.5,
-    gustStrength: 3.8,
+    startRadius: 175,
+    maxRadius: 214,
+    pushSpeed: 18.0,
+    gustStrength: 4.5,
     fogColor: 0xe4f1f8,
-    maxFogDensity: 0.024,
+    maxFogDensity: 0.022,
     cameraShake: 0.055,
   },
 };

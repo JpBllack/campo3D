@@ -1133,14 +1133,17 @@ export class Game {
 
   _getSurfaceType(x, y, z, ground) {
     // Água rasa na borda da ilha
-    if (Math.hypot(x, z) > 234 || y < -1.2) return 'water';
-    // Superfície elevada (ponte, plataforma, cabana, pedra)
-    if (y > ground + 0.08) return 'wood';
-    // Neve nas partes altas
+    if (Math.hypot(x, z) > 232 || y < -1.5) return 'water';
+    // Superfície elevada: diferencia pedra de madeira (cabana/escada/estruturas)
+    if (y > ground + 0.08) {
+      return this.props?.isOnRockSurface?.(x, y, z) ? 'stone' : 'wood';
+    }
+    const slopeY = this.terrain.getNormal(x, z).y;
+    // Neve nas partes altas (exceto paredões íngremes de rocha)
     const snowHeight = this.settings.terrain?.snowHeight ?? 37;
-    if (y >= snowHeight - 4) return 'snow';
+    if (y >= snowHeight - 4 && slopeY >= 0.65) return 'snow';
     // Pedra em encostas íngremes ou montanhas
-    if (y > 24 || this.terrain.getNormal(x, z).y < 0.82) return 'stone';
+    if (y > 24 || slopeY < 0.82) return 'stone';
     // Trilha de terra
     if (this.terrain.getTrailFactor && this.terrain.getTrailFactor(x, z) > 0.35) return 'dirt';
     return 'grass';
@@ -1263,7 +1266,7 @@ export class Game {
       waterPan: waterAudio.pan,
       altitude,
     });
-    this.ocean.update(this.elapsed);
+    this.ocean.update(this.elapsed, this.sky.currentSunDir, this.sky._nightFactor ?? 0);
     this.landmark.update(this.elapsed, dt, this.camera);
     this.props.update(this.elapsed, dt, this.sky.currentSunDir?.y ?? Math.sin(this.sky.time));
   }
@@ -1334,7 +1337,7 @@ export class Game {
     }
     this._updateModMenuStats();
     this._updateFeedback(dt);
-    this.playerCamera.update(dt, this.player, this.input, this.terrain);
+    this.playerCamera.update(dt, this.player, this.input, this.terrain, this.props);
     this._updateCameraHud();
     this._updateWindEffects(dt);
     this.sky.update(dt, this.player.position);

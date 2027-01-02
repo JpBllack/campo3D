@@ -12,10 +12,12 @@ export class PlayerCamera {
     this.distance = settings.camera.thirdDefaultDist;
 
     this._lookTarget = new THREE.Vector3();
+    this._origin = new THREE.Vector3();
     this._desiredPos = new THREE.Vector3();
     this._baseFov = camera.fov || 62;
     this._currentFov = this._baseFov;
     this._distBonus = 0;
+    this._currentDist = settings.camera.thirdDefaultDist;
   }
 
   _getSpeedFactor(player, hSpeed) {
@@ -52,12 +54,13 @@ export class PlayerCamera {
     }
   }
 
-  update(dt, player, input, terrain) {
+  update(dt, player, input, terrain, props = null) {
     const cfg = this.settings.camera;
 
     if (input.consumeToggleCamera()) {
       this.isFirstPerson = !this.isFirstPerson;
       this.pitch = this.isFirstPerson ? 0.04 : cfg.thirdDefaultPitch;
+      this._currentDist = this.distance;
       player.setVisible(!this.isFirstPerson);
     }
 
@@ -99,20 +102,70 @@ export class PlayerCamera {
     const horizDist = Math.cos(this.pitch) * effectiveDist;
     const offsetY = Math.sin(this.pitch) * effectiveDist;
 
+    this._origin.set(player.position.x, focusY, player.position.z);
     this._desiredPos.set(
       player.position.x + Math.sin(this.yaw) * horizDist,
       focusY + offsetY,
       player.position.z + Math.cos(this.yaw) * horizDist
     );
 
-    // Mantém a câmera sempre acima da encosta ao subir montanhas
-    const minCamY = terrain.getHeight(this._desiredPos.x, this._desiredPos.z) + 0.65;
+    const dirX = this._desiredPos.x - this._origin.x;
+    const dirY = this._desiredPos.y - this._origin.y;
+    const dirZ = this._desiredPos.z - this._origin.z;
+
+    let safeDist = effectiveDist;
+
+    // 1. Ray march no terreno para evitar encostas entre o jogador e a câmera
+    const steps = 14;
+    for (let i = 1; i <= steps; i++) {
+      const t = i / steps;
+      const sx = this._origin.x + dirX * t;
+      const sy = this._origin.y + dirY * t;
+      const sz = this._origin.z + dirZ * t;
+      const minY = Math.max(terrain.getHeight(sx, sz) + 0.58, -3.35);
+      if (sy < minY) {
+        const hitDist = Math.max(1.25, t * effectiveDist - 0.35);
+        if (hitDist < safeDist) safeDist = hitDist;
+        break;
+      }
+    }
+
+    // 2. Oclusão contra cabana, troncos de árvores e pedras grandes
+    if (props && typeof props.clipCameraRay === 'function') {
+      const propDist = props.clipCameraRay(this._origin, this._desiredPos, 0.32);
+      if (propDist < safeDist) {
+        safeDist = Math.max(1.2, propDist);
+      }
+    }
+
+    // 3. Aproxima na hora se houver colisão; afasta suavemente ao liberar visão
+    if (safeDist < this._currentDist) {
+      this._currentDist = safeDist;
+    } else {
+      this._currentDist += (safeDist - this._currentDist) * (1 - Math.exp(-7.5 * dt));
+    }
+
+    const scale = effectiveDist > 0.001 ? this._currentDist / effectiveDist : 1;
+    this._desiredPos.set(
+      this._origin.x + dirX * scale,
+      this._origin.y + dirY * scale,
+      this._origin.z + dirZ * scale
+    );
+
+    // Mantém a câmera sempre acima da encosta e da água (antes e depois do lerp)
+    const minCamY = Math.max(terrain.getHeight(this._desiredPos.x, this._desiredPos.z) + 0.62, -3.35);
     if (this._desiredPos.y < minCamY) {
       this._desiredPos.y = minCamY;
     }
 
-    const smooth = 1 - Math.exp(-14 * dt);
+    const smooth = 1 - Math.exp(-15 * dt);
     this.camera.position.lerp(this._desiredPos, smooth);
+
+    const postLerpMinY = Math.max(terrain.getHeight(this.camera.position.x, this.camera.position.z) + 0.52, -3.45);
+    if (this.camera.position.y < postLerpMinY) {
+      this.camera.position.y = postLerpMinY;
+    }
+
     this._lookTarget.set(player.position.x, focusY, player.position.z);
     this.camera.lookAt(this._lookTarget);
 

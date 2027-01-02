@@ -2323,4 +2323,157 @@ export class Props {
 
     this._resolveCabinCollisions(position, playerRadius);
   }
+
+  isOnRockSurface(x, y, z) {
+    for (const rock of this.rocks) {
+      const dist = Math.hypot(x - rock.x, z - rock.z);
+      if (dist > rock.approxRadius + 0.35) continue;
+      if (rock.topY >= y - 0.35 && rock.pos.y - 1.5 <= y) return true;
+    }
+    return false;
+  }
+
+  _intersectRayAABB(ox, oy, oz, dx, dy, dz, minX, minY, minZ, maxX, maxY, maxZ) {
+    let tmin = 0;
+    let tmax = 1;
+
+    if (Math.abs(dx) < 1e-8) {
+      if (ox < minX || ox > maxX) return -1;
+    } else {
+      const inv = 1 / dx;
+      let t1 = (minX - ox) * inv;
+      let t2 = (maxX - ox) * inv;
+      if (t1 > t2) {
+        const tmp = t1;
+        t1 = t2;
+        t2 = tmp;
+      }
+      tmin = Math.max(tmin, t1);
+      tmax = Math.min(tmax, t2);
+      if (tmin > tmax) return -1;
+    }
+
+    if (Math.abs(dy) < 1e-8) {
+      if (oy < minY || oy > maxY) return -1;
+    } else {
+      const inv = 1 / dy;
+      let t1 = (minY - oy) * inv;
+      let t2 = (maxY - oy) * inv;
+      if (t1 > t2) {
+        const tmp = t1;
+        t1 = t2;
+        t2 = tmp;
+      }
+      tmin = Math.max(tmin, t1);
+      tmax = Math.min(tmax, t2);
+      if (tmin > tmax) return -1;
+    }
+
+    if (Math.abs(dz) < 1e-8) {
+      if (oz < minZ || oz > maxZ) return -1;
+    } else {
+      const inv = 1 / dz;
+      let t1 = (minZ - oz) * inv;
+      let t2 = (maxZ - oz) * inv;
+      if (t1 > t2) {
+        const tmp = t1;
+        t1 = t2;
+        t2 = tmp;
+      }
+      tmin = Math.max(tmin, t1);
+      tmax = Math.min(tmax, t2);
+      if (tmin > tmax) return -1;
+    }
+
+    return tmin >= 0 && tmin <= 1 ? tmin : -1;
+  }
+
+  clipCameraRay(origin, target, padding = 0.32) {
+    const segX = target.x - origin.x;
+    const segY = target.y - origin.y;
+    const segZ = target.z - origin.z;
+    const totalLen = Math.hypot(segX, segY, segZ);
+    if (totalLen < 0.05) return totalLen;
+
+    let bestDist = totalLen;
+
+    // 1. Cabana (paredes, chaminé e volumes altos em espaço local)
+    if (this.cabinSpot && this._cabinColliders.length > 0) {
+      const c = this.cabinSpot;
+      const oLoc = this._worldToCabinLocal(origin.x, origin.z);
+      const tLoc = this._worldToCabinLocal(target.x, target.z);
+      const ox = oLoc.lx;
+      const oy = origin.y - c.floorY;
+      const oz = oLoc.lz;
+      const dx = tLoc.lx - ox;
+      const dy = target.y - origin.y;
+      const dz = tLoc.lz - oz;
+
+      for (const box of this._cabinColliders) {
+        if (box.maxY < 1.35) continue;
+        const t = this._intersectRayAABB(
+          ox, oy, oz, dx, dy, dz,
+          box.minX - padding, -0.5, box.minZ - padding,
+          box.maxX + padding, box.maxY + padding * 0.6, box.maxZ + padding
+        );
+        if (t > 0.04) {
+          const hitD = t * totalLen - 0.12;
+          if (hitD < bestDist) bestDist = hitD;
+        }
+      }
+    }
+
+    // 2. Troncos de árvores
+    const segLenSq = segX * segX + segZ * segZ;
+    const segXZLen = Math.sqrt(segLenSq);
+    for (const tree of this.trees) {
+      if (origin.y > tree.topY && target.y > tree.topY) continue;
+      if (segLenSq < 1e-6) continue;
+      const rawT = ((tree.x - origin.x) * segX + (tree.z - origin.z) * segZ) / segLenSq;
+      if (rawT <= 0.08) continue;
+      const projT = Math.min(1, rawT);
+      const px = origin.x + segX * projT;
+      const pz = origin.z + segZ * projT;
+      const py = origin.y + segY * projT;
+      if (py > tree.topY) continue;
+      const r = tree.trunkRadius + 0.18;
+      const dSq = (px - tree.x) ** 2 + (pz - tree.z) ** 2;
+      if (dSq < r * r) {
+        const hitT = Math.max(0.05, projT - Math.sqrt(Math.max(0, r * r - dSq)) / segXZLen);
+        const hitD = hitT * totalLen - 0.12;
+        if (hitD < bestDist) bestDist = hitD;
+      }
+    }
+
+    // 3. Rochas grandes (proxy exato apenas quando o segmento passa perto)
+    this._tempDir.set(segX / totalLen, segY / totalLen, segZ / totalLen);
+    this._tempOrigin.copy(origin);
+    this._raycaster.near = 0.08;
+    this._raycaster.far = bestDist + padding;
+    this._raycaster.set(this._tempOrigin, this._tempDir);
+
+    for (const rock of this.rocks) {
+      if (rock.approxRadius < 0.75) continue;
+      if (origin.y > rock.topY + padding && target.y > rock.topY + padding) continue;
+      if (segLenSq < 1e-6) continue;
+      const rawT = ((rock.x - origin.x) * segX + (rock.z - origin.z) * segZ) / segLenSq;
+      const projT = Math.max(0, Math.min(1, rawT));
+      const cx = origin.x + segX * projT;
+      const cz = origin.z + segZ * projT;
+      const boundR = rock.approxRadius + padding + 0.35;
+      if ((cx - rock.x) ** 2 + (cz - rock.z) ** 2 > boundR * boundR) continue;
+
+      const proxy = this._positionRockProxy(rock);
+      const hits = this._raycaster.intersectObject(proxy, false);
+      if (hits.length > 0 && hits[0].distance < bestDist + padding) {
+        const hitD = hits[0].distance - padding * 0.7;
+        if (hitD < bestDist) {
+          bestDist = hitD;
+          this._raycaster.far = Math.max(0.1, bestDist + padding);
+        }
+      }
+    }
+
+    return Math.max(0, bestDist);
+  }
 }

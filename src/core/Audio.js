@@ -169,9 +169,9 @@ export class GameAudio {
     emberSrc.buffer = this.pinkNoise;
     emberSrc.loop = true;
     this.emberFilter = ctx.createBiquadFilter();
-    this.emberFilter.type = 'bandpass';
-    this.emberFilter.frequency.value = 220;
-    this.emberFilter.Q.value = 0.9;
+    this.emberFilter.type = 'lowpass';
+    this.emberFilter.frequency.value = 340;
+    this.emberFilter.Q.value = 0.55;
     this.emberGain = ctx.createGain();
     this.emberGain.gain.value = 0;
     this.emberPan = this._createPanNode(0);
@@ -188,42 +188,58 @@ export class GameAudio {
     }
   }
 
-  _cricket(pan = (Math.random() * 2 - 1) * 0.78) {
+  _cricket(pan = (Math.random() * 2 - 1) * 0.82) {
     if (!this.ctx || this.muted || this.paused) return;
-    const chirps = 2 + Math.floor(Math.random() * 3);
-    const base = 3900 + Math.random() * 750;
+    const chirps = 3 + Math.floor(Math.random() * 3);
+    const base = 3650 + Math.random() * 680;
     const panner = this._createPanNode(pan);
     const dest = panner || this.ambientGain;
     if (panner) panner.connect(this.ambientGain);
     for (let i = 0; i < chirps; i++) {
-      const t = this.ctx.currentTime + i * 0.072;
+      const t = this.ctx.currentTime + i * 0.068;
       const osc = this.ctx.createOscillator();
       const gain = this.ctx.createGain();
       osc.type = 'sine';
       osc.frequency.setValueAtTime(base, t);
-      osc.frequency.exponentialRampToValueAtTime(base * 1.055, t + 0.042);
+      osc.frequency.exponentialRampToValueAtTime(base * 1.045, t + 0.04);
       gain.gain.setValueAtTime(0.0001, t);
-      gain.gain.exponentialRampToValueAtTime(0.015, t + 0.012);
-      gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.055);
+      gain.gain.exponentialRampToValueAtTime(0.046, t + 0.014);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.054);
       osc.connect(gain).connect(dest);
       osc.start(t);
-      osc.stop(t + 0.062);
+      osc.stop(t + 0.06);
     }
   }
 
   _fireCrackle(intensity = 1, pan = 0) {
     if (!this.ctx || this.muted || this.paused) return;
-    // Fagulha aguda
-    const sparkVol = Math.min(0.2, 0.04 + intensity * 0.12);
-    this._burst('highpass', 2400 + Math.random() * 1600, sparkVol, 0.02 + Math.random() * 0.028, {
-      q: 1.0,
-      pan,
-      target: this.ambientGain,
-    });
-    // Estalo seco de madeira (pop mais grave, ocasional)
-    if (Math.random() < 0.42) {
-      this._burst('bandpass', 620 + Math.random() * 360, Math.min(0.24, 0.06 + intensity * 0.14), 0.032 + Math.random() * 0.025, {
-        q: 2.2,
+    const r = Math.random();
+    if (r < 0.45) {
+      // Sopro quente/chiado suave de madeira secando na brasa
+      const vol = Math.min(0.085, 0.018 + intensity * 0.055);
+      this._burst('bandpass', 520 + Math.random() * 420, vol, 0.09 + Math.random() * 0.08, {
+        attack: 0.018,
+        q: 1.1,
+        pink: true,
+        pan,
+        target: this.ambientGain,
+      });
+    } else if (r < 0.82) {
+      // Fagulha orgânica suave (bem menos aguda e sem clique seco)
+      const sparkVol = Math.min(0.052, 0.012 + intensity * 0.036);
+      this._burst('bandpass', 1800 + Math.random() * 1400, sparkVol, 0.028 + Math.random() * 0.024, {
+        attack: 0.006,
+        q: 1.6,
+        pan,
+        target: this.ambientGain,
+      });
+    } else {
+      // Estalo grave ocasional de lenha cedendo
+      const popVol = Math.min(0.095, 0.024 + intensity * 0.062);
+      this._burst('bandpass', 360 + Math.random() * 260, popVol, 0.05 + Math.random() * 0.035, {
+        attack: 0.008,
+        q: 1.8,
+        pink: true,
         pan,
         target: this.ambientGain,
       });
@@ -233,21 +249,28 @@ export class GameAudio {
   _burst(type, freq, volume, length, opts = {}) {
     if (!this.ctx || !this.noise) return;
     const t = this.ctx.currentTime;
+    const attack = Math.max(0.002, opts.attack ?? 0.01);
+    const total = attack + length;
     const src = this.ctx.createBufferSource();
     src.buffer = opts.pink && this.pinkNoise ? this.pinkNoise : this.noise;
     const filter = this.ctx.createBiquadFilter();
     filter.type = type;
-    filter.frequency.value = freq * (0.85 + Math.random() * 0.3);
+    filter.frequency.value = freq * (0.88 + Math.random() * 0.24);
     if (opts.q) filter.Q.value = opts.q;
+    if (opts.endFreq) {
+      filter.frequency.setValueAtTime(filter.frequency.value, t);
+      filter.frequency.exponentialRampToValueAtTime(opts.endFreq, t + total);
+    }
     const gain = this.ctx.createGain();
     const v = Math.max(0.001, volume);
-    gain.gain.setValueAtTime(v, t);
-    gain.gain.exponentialRampToValueAtTime(0.0008, t + length);
+    gain.gain.setValueAtTime(0.0001, t);
+    gain.gain.linearRampToValueAtTime(v, t + attack);
+    gain.gain.exponentialRampToValueAtTime(0.0006, t + total);
     src.connect(filter).connect(gain);
     const target = opts.target || this.master;
     this._connectOut(gain, target, opts.pan || 0);
-    const maxOffset = Math.max(0, src.buffer.duration - length - 0.05);
-    src.start(t, Math.random() * maxOffset, length + 0.01);
+    const maxOffset = Math.max(0, src.buffer.duration - total - 0.06);
+    src.start(t, Math.random() * maxOffset, total + 0.02);
   }
 
   // surface: 'grass' | 'dirt' | 'stone' | 'snow' | 'wood' | 'water' (ou boolean legado: true = stone)
@@ -258,44 +281,70 @@ export class GameAudio {
 
     switch (s) {
       case 'stone':
-        this._burst('bandpass', 1850, 0.26 * k, 0.065, { q: 1.8 });
-        this._burst('lowpass', 340, 0.14 * k, 0.05);
+        this._burst('bandpass', 1800, 0.22 * k, 0.052, { attack: 0.003, q: 2.4 });
+        this._burst('highpass', 2600, 0.08 * k, 0.032, { attack: 0.003 });
+        this._burst('lowpass', 260, 0.11 * k, 0.045, { attack: 0.004, pink: true });
         break;
       case 'dirt':
-        this._burst('bandpass', 620, 0.22 * k, 0.1, { q: 0.9, pink: true });
-        this._burst('highpass', 1600, 0.06 * k, 0.055);
+        this._burst('lowpass', 360, 0.22 * k, 0.095, { attack: 0.012, pink: true });
+        this._burst('bandpass', 1020, 0.075 * k, 0.085, { attack: 0.014, q: 1.2, pink: true });
         break;
       case 'snow':
-        this._burst('bandpass', 1200, 0.18 * k, 0.13, { q: 0.8 });
-        this._burst('highpass', 2800, 0.09 * k, 0.11);
+        this._burst('bandpass', 1380, 0.18 * k, 0.16, { attack: 0.024, q: 0.9, endFreq: 980 });
+        this._burst('highpass', 2900, 0.065 * k, 0.12, { attack: 0.028 });
         break;
       case 'wood': {
         const t = this.ctx.currentTime;
-        const osc = this.ctx.createOscillator();
-        const gain = this.ctx.createGain();
-        osc.type = 'triangle';
-        const base = 135 + Math.random() * 35;
-        osc.frequency.setValueAtTime(base, t);
-        osc.frequency.exponentialRampToValueAtTime(62, t + 0.075);
-        gain.gain.setValueAtTime(0.0001, t);
-        gain.gain.exponentialRampToValueAtTime(0.22 * k, t + 0.008);
-        gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.09);
-        osc.connect(gain).connect(this.master);
-        osc.start(t);
-        osc.stop(t + 0.1);
-        this._burst('bandpass', 980, 0.12 * k, 0.05, { q: 2.0 });
+        const base = 118 + Math.random() * 24;
+        [base, base * 2.12].forEach((freq, idx) => {
+          const osc = this.ctx.createOscillator();
+          const gain = this.ctx.createGain();
+          osc.type = idx === 0 ? 'triangle' : 'sine';
+          osc.frequency.setValueAtTime(freq, t);
+          osc.frequency.exponentialRampToValueAtTime(freq * 0.56, t + 0.085);
+          gain.gain.setValueAtTime(0.0001, t);
+          gain.gain.exponentialRampToValueAtTime((idx === 0 ? 0.2 : 0.085) * k, t + 0.005);
+          gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.105);
+          osc.connect(gain).connect(this.master);
+          osc.start(t);
+          osc.stop(t + 0.115);
+        });
+        this._burst('bandpass', 760, 0.09 * k, 0.048, { attack: 0.005, q: 2.2 });
         break;
       }
       case 'water':
-        this._burst('bandpass', 720, 0.2 * k, 0.18, { q: 0.7, pink: true });
-        this._burst('highpass', 2200, 0.08 * k, 0.12);
+        this._burst('bandpass', 420, 0.22 * k, 0.22, { attack: 0.018, q: 0.85, pink: true, endFreq: 960 });
+        this._burst('highpass', 2100, 0.065 * k, 0.14, { attack: 0.022 });
         break;
       case 'grass':
       default:
-        this._burst('lowpass', 720, 0.2 * k, 0.12, { pink: true });
-        this._burst('bandpass', 2100, 0.045 * k, 0.08, { q: 1.1 });
+        this._burst('lowpass', 480, 0.15 * k, 0.15, { attack: 0.022, pink: true });
+        this._burst('bandpass', 2600, 0.028 * k, 0.12, { attack: 0.026, q: 0.9, pink: true });
         break;
     }
+  }
+
+  splash(strength = 1) {
+    if (!this.ctx || this.muted) return;
+    const k = Math.max(0.3, Math.min(1.6, strength));
+    this._burst('bandpass', 340, 0.34 * k, 0.42, { attack: 0.015, q: 0.7, pink: true, endFreq: 980 });
+    this._burst('highpass', 1800, 0.14 * k, 0.28, { attack: 0.022 });
+  }
+
+  uiClick() {
+    if (!this.ctx || this.muted) return;
+    const t = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(680, t);
+    osc.frequency.exponentialRampToValueAtTime(440, t + 0.04);
+    gain.gain.setValueAtTime(0.0001, t);
+    gain.gain.exponentialRampToValueAtTime(0.045, t + 0.006);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.048);
+    osc.connect(gain).connect(this.master);
+    osc.start(t);
+    osc.stop(t + 0.052);
   }
 
   pickup() {
@@ -428,7 +477,7 @@ export class GameAudio {
       osc.frequency.setValueAtTime(startFreq, t);
       osc.frequency.exponentialRampToValueAtTime(endFreq, t + 0.09);
       gain.gain.setValueAtTime(0.0001, t);
-      gain.gain.exponentialRampToValueAtTime(0.032, t + 0.018);
+      gain.gain.exponentialRampToValueAtTime(0.085, t + 0.018);
       gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.115);
       osc.connect(gain).connect(dest);
       osc.start(t);
@@ -447,25 +496,29 @@ export class GameAudio {
     const firePan = Math.max(-1, Math.min(1, info?.firePan || 0));
     const waterPan = Math.max(-1, Math.min(1, info?.waterPan || 0));
 
-    // Vento contínuo com rajadas, tempestade e altitude
-    const gust = 1 + Math.sin(time * 0.52) * 0.28 + Math.sin(time * 1.31) * 0.12;
-    const windLevel = (0.08 + clampedStorm * 0.42 + altitude * 0.08) * gust;
-    this.windGain.gain.setTargetAtTime(windLevel, t, 0.08);
-    this.windFilter.frequency.setTargetAtTime(340 + clampedStorm * 860 + altitude * 180 + gust * 70, t, 0.1);
+    // Vento contínuo suave em tempo calmo, forte em tempestade/altitude
+    const gust = 1 + Math.sin(time * 0.52) * 0.26 + Math.sin(time * 1.31) * 0.11;
+    const windLevel = (0.045 + clampedStorm * 0.44 + altitude * 0.07) * gust;
+    this.windGain.gain.setTargetAtTime(windLevel, t, 0.09);
+    this.windFilter.frequency.setTargetAtTime(300 + clampedStorm * 880 + altitude * 180 + gust * 60, t, 0.1);
 
-    // Ondas do mar posicionais
+    // Ondas do mar posicionais com mais corpo
     if (this.oceanGain && this.oceanFilter) {
-      this._wavePhase += dt * (0.55 + clampedStorm * 0.35);
+      this._wavePhase += dt * (0.52 + clampedStorm * 0.32);
       const wave = 0.5 + 0.5 * Math.sin(this._wavePhase);
       const crest = wave * wave;
-      this.oceanGain.gain.setTargetAtTime(waterProx * (0.14 + crest * 0.22 + clampedStorm * 0.1), t, 0.12);
-      this.oceanFilter.frequency.setTargetAtTime(280 + crest * 520 + clampedStorm * 220, t, 0.12);
+      this.oceanGain.gain.setTargetAtTime(waterProx * (0.24 + crest * 0.36 + clampedStorm * 0.14), t, 0.12);
+      this.oceanFilter.frequency.setTargetAtTime(220 + crest * 640 + clampedStorm * 260, t, 0.12);
       if (this.oceanPan) this.oceanPan.pan.setTargetAtTime(waterPan, t, 0.12);
     }
 
-    // Brasa contínua da fogueira
+    // Brasa contínua quente da fogueira com oscilação orgânica
     if (this.emberGain) {
-      this.emberGain.gain.setTargetAtTime(fireProx * 0.14, t, 0.1);
+      const flicker = 0.85 + Math.sin(time * 3.1) * 0.1 + Math.sin(time * 7.4) * 0.05;
+      this.emberGain.gain.setTargetAtTime(fireProx * 0.26 * flicker, t, 0.08);
+      if (this.emberFilter) {
+        this.emberFilter.frequency.setTargetAtTime(260 + flicker * 140, t, 0.1);
+      }
       if (this.emberPan) this.emberPan.pan.setTargetAtTime(firePan, t, 0.1);
     }
 
@@ -475,22 +528,27 @@ export class GameAudio {
     this.nextCricket -= dt;
     this.nextCrackle -= dt;
 
-    // Grilos à noite
+    // Grilos à noite (com leve variação estéreo e chance de resposta)
     if (this._nightMode && this.nextCricket <= 0) {
-      this._cricket();
-      this.nextCricket = 0.85 + Math.random() * 1.85;
+      const pan = (Math.random() * 2 - 1) * 0.82;
+      this._cricket(pan);
+      if (Math.random() < 0.35) {
+        setTimeout(() => this._cricket(-pan * 0.7), 280 + Math.random() * 340);
+      }
+      this.nextCricket = 0.7 + Math.random() * 1.45;
     }
 
-    // Pássaros só cantam de dia (e com pouco vento)
+    // Pássaros cantam de dia com mais presença (até vento moderado)
     if (this.nextBird <= 0) {
-      this.nextBird = 2.8 + Math.random() * 6.4;
-      if (!this._nightMode && clampedStorm < 0.22) this._bird();
+      this.nextBird = 1.9 + Math.random() * 3.8;
+      if (!this._nightMode && clampedStorm < 0.35) this._bird();
     }
 
-    // Estalar da fogueira conforme a proximidade (0..1)
-    if (fireProx > 0.05 && this.nextCrackle <= 0) {
+    // Estalar orgânico da fogueira (intervalos longos e irregulares, sem metrônomo)
+    if (fireProx > 0.08 && this.nextCrackle <= 0) {
       this._fireCrackle(fireProx, firePan);
-      this.nextCrackle = (0.09 + Math.random() * 0.24) / Math.max(0.35, fireProx);
+      const pause = 0.38 + Math.pow(Math.random(), 1.8) * 1.55;
+      this.nextCrackle = pause / Math.max(0.55, fireProx);
     }
   }
 }

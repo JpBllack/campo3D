@@ -21,10 +21,22 @@ export class Landmark {
     const base = terrain.getHeight(0, z);
     this.colliders = [];
     for (const x of [-3, 3]) {
+      const cornerMin = Math.min(
+        base,
+        terrain.getHeight(x - 0.65, z - 0.65),
+        terrain.getHeight(x + 0.65, z - 0.65),
+        terrain.getHeight(x - 0.65, z + 0.65),
+        terrain.getHeight(x + 0.65, z + 0.65)
+      );
+      if (cornerMin < base - 0.08) {
+        const plinthBot = cornerMin - 0.25;
+        const plinthH = base - plinthBot;
+        add(new THREE.BoxGeometry(1.42, plinthH, 1.42), stone, x, plinthBot + plinthH * 0.5, z);
+      }
       for (let i = 0; i < 5; i++) {
         add(new THREE.BoxGeometry(1.3, 1.12, 1.3), stone, x, base + 0.45 + i * 1.08, z).rotation.y = (i % 2) * 0.12;
       }
-      this.colliders.push({ x, z, r: 0.85 });
+      this.colliders.push({ x, z, r: 0.85, maxY: base + 7.5 });
     }
     for (let i = 0; i <= 8; i++) {
       const a = (i / 8) * Math.PI;
@@ -34,22 +46,32 @@ export class Landmark {
 
     const fz = -15;
     const fy = terrain.getHeight(0, fz);
+    const ashMat = new THREE.MeshStandardMaterial({ color: 0x26211e, roughness: 1.0 });
+    add(new THREE.CylinderGeometry(0.76, 0.82, 0.45, 10), ashMat, 0, fy - 0.19, fz);
     for (let i = 0; i < 9; i++) {
       const a = (i / 9) * Math.PI * 2;
-      add(new THREE.DodecahedronGeometry(0.24), stone, Math.cos(a) * 0.8, fy + 0.15, fz + Math.sin(a) * 0.8);
+      const sx = Math.cos(a) * 0.8;
+      const sz = fz + Math.sin(a) * 0.8;
+      const sy = terrain.getHeight(sx, sz);
+      add(new THREE.DodecahedronGeometry(0.24), stone, sx, sy + 0.08, sz);
     }
     for (let i = 0; i < 3; i++) {
-      const log = add(new THREE.CylinderGeometry(0.11, 0.11, 1.1, 7), wood, 0, fy + 0.2, fz);
-      log.rotation.set(0, (i * Math.PI) / 3, Math.PI / 2);
+      const log = add(new THREE.CylinderGeometry(0.11, 0.11, 1.1, 7), wood, 0, fy + 0.11 + i * 0.035, fz);
+      log.rotation.set(0.04 * (i - 1), (i * Math.PI) / 3, Math.PI / 2);
     }
-    this.colliders.push({ x: 0, z: fz, r: 0.8 });
+    this.colliders.push({ x: 0, z: fz, r: 0.8, maxY: fy + 1.2 });
 
     this.flames = [0xff5a1f, 0xff9a22, 0xffe066].map((color, i) => {
+      const height = 1.3 - i * 0.25;
+      const halfH = height * 0.5;
+      const baseY = fy + 0.12 + i * 0.03;
       const m = new THREE.Mesh(
-        new THREE.ConeGeometry(0.42 - i * 0.11, 1.3 - i * 0.25, 7),
+        new THREE.ConeGeometry(0.42 - i * 0.11, height, 7),
         new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.85, depthWrite: false })
       );
-      m.position.set(0, fy + 0.8 - i * 0.1, fz);
+      m.position.set(0, baseY + halfH, fz);
+      m.userData.baseY = baseY;
+      m.userData.halfH = halfH;
       scene.add(m);
       return m;
     });
@@ -62,13 +84,16 @@ export class Landmark {
 
   resolve(pos, radius) {
     for (const c of this.colliders) {
+      if (typeof c.maxY === 'number' && pos.y > c.maxY) continue;
       const dx = pos.x - c.x;
       const dz = pos.z - c.z;
       const d = Math.hypot(dx, dz);
       const min = c.r + radius;
-      if (d > 0.001 && d < min) {
-        pos.x = c.x + (dx / d) * min;
-        pos.z = c.z + (dz / d) * min;
+      if (d < min) {
+        const nx = d > 0.001 ? dx / d : 1;
+        const nz = d > 0.001 ? dz / d : 0;
+        pos.x = c.x + nx * min;
+        pos.z = c.z + nz * min;
       }
     }
   }
@@ -81,11 +106,13 @@ export class Landmark {
     this.props?.clearArea?.(dx, dz, 3.2);
     this.dummyPos = new THREE.Vector3(dx, dy, dz);
     this.dummyRadius = 0.62;
-    this.colliders.push({ x: dx, z: dz, r: this.dummyRadius });
+    this.colliders.push({ x: dx, z: dz, r: this.dummyRadius, maxY: dy + 2.35 });
 
     this._dummyRoot = new THREE.Group();
     this._dummyRoot.position.set(dx, dy, dz);
-    this._dummyRoot.rotation.y = Math.atan2(0 - dx, 0 - dz);
+    const dummyRy = Math.atan2(0 - dx, 0 - dz);
+    this._dummyRoot.rotation.y = dummyRy;
+    this._dummyRy = dummyRy;
     this.scene.add(this._dummyRoot);
 
     this._dummyPivot = new THREE.Group();
@@ -111,9 +138,20 @@ export class Landmark {
       return m;
     };
 
-    // Base em cruz apoiada no chão (não inclina quando apanha)
-    addPart(new THREE.BoxGeometry(1.35, 0.14, 0.24), darkWoodMat, 0, 0.07, 0, 0, 0, 0, this._dummyRoot);
-    addPart(new THREE.BoxGeometry(0.24, 0.14, 1.35), darkWoodMat, 0, 0.07, 0, 0, 0, 0, this._dummyRoot);
+    // Base em cruz adaptada à inclinação do terreno (não inclina quando apanha)
+    const cosY = Math.cos(this._dummyRy);
+    const sinY = Math.sin(this._dummyRy);
+    const tipMinY = Math.min(
+      dy,
+      this.terrain.getHeight(dx + 0.67 * cosY, dz - 0.67 * sinY),
+      this.terrain.getHeight(dx - 0.67 * cosY, dz + 0.67 * sinY),
+      this.terrain.getHeight(dx + 0.67 * sinY, dz + 0.67 * cosY),
+      this.terrain.getHeight(dx - 0.67 * sinY, dz - 0.67 * cosY)
+    );
+    const baseDepth = Math.max(0.14, dy - tipMinY + 0.2);
+    const baseCenterY = 0.14 - baseDepth * 0.5;
+    addPart(new THREE.BoxGeometry(1.35, baseDepth, 0.24), darkWoodMat, 0, baseCenterY, 0, 0, 0, 0, this._dummyRoot);
+    addPart(new THREE.BoxGeometry(0.24, baseDepth, 1.35), darkWoodMat, 0, baseCenterY, 0, 0, 0, 0, this._dummyRoot);
     addPart(new THREE.CylinderGeometry(0.32, 0.36, 0.16, 8), ironMat, 0, 0.16, 0, 0, 0, 0, this._dummyRoot);
 
     // Poste central
@@ -142,6 +180,9 @@ export class Landmark {
     this._dummyVelZ = 0;
     this._dummyFlash = 0;
     this._dummyResetTimer = 0;
+    this._dummyBroken = false;
+    this._dummyAutoReset = true;
+    this._dummyHideDelay = 0;
 
     this.dummyMaxHp = this.settings?.combat?.dummyMaxHp ?? 100;
     this.dummyHp = this.dummyMaxHp;
@@ -181,6 +222,8 @@ export class Landmark {
     this.dummyMaxHp = this.settings?.combat?.dummyMaxHp ?? 100;
     this.dummyHp = this.dummyMaxHp;
     this._dummyResetTimer = 0;
+    this._dummyBroken = false;
+    this._dummyHideDelay = 0;
     this._dummyTiltX = 0;
     this._dummyTiltZ = 0;
     this._dummyVelX = 0;
@@ -256,7 +299,7 @@ export class Landmark {
   }
 
   hitDummy(origin, forwardX, forwardZ, range, arcDeg, damage) {
-    if (!this._dummyPivot || this._dummyResetTimer > 0) return { hit: false };
+    if (!this._dummyPivot || this._dummyBroken || this._dummyResetTimer > 0) return { hit: false };
 
     const vx = this.dummyPos.x - origin.x;
     const vz = this.dummyPos.z - origin.z;
@@ -292,13 +335,12 @@ export class Landmark {
     if (broken) {
       this.dummyBreaks += 1;
       this._spawnDamagePopup('QUEBROU! -' + dmg, '#f87171');
-      const autoReset = this.settings?.combat?.dummyAutoReset !== false;
-      if (autoReset) {
-        this._dummyResetTimer = 1.2;
-      } else {
-        this._dummyResetTimer = 999999;
-      }
-      this._dummyTiltX = Math.max(-1.0, Math.min(1.0, this._dummyTiltX + localZ * 0.85));
+      this._dummyBroken = true;
+      this._dummyAutoReset = this.settings?.combat?.dummyAutoReset !== false;
+      this._dummyHideDelay = 0.42;
+      this._dummyResetTimer = this._dummyAutoReset ? 1.2 : 0;
+      this._dummyTiltX = Math.max(-1.15, Math.min(1.15, this._dummyTiltX + localZ * 0.95));
+      this._dummyTiltZ = Math.max(-1.15, Math.min(1.15, this._dummyTiltZ - localX * 0.95));
     } else {
       this._spawnDamagePopup('-' + dmg, '#fde047');
     }
@@ -314,14 +356,26 @@ export class Landmark {
   _updateDummy(dt, camera) {
     if (!this._dummyPivot) return;
 
-    if (this._dummyResetTimer > 0) {
-      this._dummyResetTimer -= dt;
-      if (this._dummyResetTimer <= 0.35 && this.dummyHp <= 0) {
-        this._dummyPivot.visible = false;
+    if (this._dummyBroken) {
+      if (this._dummyHideDelay > 0) {
+        this._dummyHideDelay -= dt;
+        const mag = Math.hypot(this._dummyTiltX, this._dummyTiltZ);
+        const dirX = mag > 0.001 ? this._dummyTiltX / mag : 1;
+        const dirZ = mag > 0.001 ? this._dummyTiltZ / mag : 0;
+        this._dummyTiltX = Math.max(-1.35, Math.min(1.35, this._dummyTiltX + dirX * dt * 2.2));
+        this._dummyTiltZ = Math.max(-1.35, Math.min(1.35, this._dummyTiltZ + dirZ * dt * 2.2));
+        this._dummyPivot.rotation.x = this._dummyTiltX;
+        this._dummyPivot.rotation.z = this._dummyTiltZ;
+        if (this._dummyHideDelay <= 0) {
+          this._dummyPivot.visible = false;
+        }
       }
-      if (this._dummyResetTimer <= 0) {
-        this.resetDummy(false);
-        this._spawnDamagePopup('RENOVADO', '#4ade80');
+      if (this._dummyAutoReset && this._dummyResetTimer > 0) {
+        this._dummyResetTimer -= dt;
+        if (this._dummyResetTimer <= 0) {
+          this.resetDummy(false);
+          this._spawnDamagePopup('RENOVADO', '#4ade80');
+        }
       }
     } else {
       const k = 95;
@@ -388,7 +442,11 @@ export class Landmark {
 
   update(t, dt = 0.016, camera = null) {
     this.flames.forEach((f, i) => {
-      f.scale.y = 1 + Math.sin(t * (9 + i * 3) + i) * 0.18;
+      const sy = 1 + Math.sin(t * (9 + i * 3) + i) * 0.18;
+      f.scale.y = sy;
+      if (typeof f.userData.baseY === 'number' && typeof f.userData.halfH === 'number') {
+        f.position.y = f.userData.baseY + f.userData.halfH * sy;
+      }
       f.rotation.y = t * (1 + i);
     });
     this.light.intensity = 18 + Math.sin(t * 13) * 3 + Math.sin(t * 23) * 2;

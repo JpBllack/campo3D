@@ -374,7 +374,7 @@ export class Terrain {
     const dirtTex = this.dirtDetailTexture;
     const rockTex = this.rockDetailTexture;
 
-    material.customProgramCacheKey = () => 'terrain-procedural-surface-v1';
+    material.customProgramCacheKey = () => 'terrain-procedural-surface-v2';
     material.onBeforeCompile = (shader) => {
       shader.uniforms.uDirtTex = { value: dirtTex };
       shader.uniforms.uRockTex = { value: rockTex };
@@ -412,7 +412,14 @@ export class Terrain {
           float dirtMod = mix(0.84, 1.16, dSample);
           float rockMod = mix(0.78, 1.18, rSample);
           diffuseColor.rgb *= mix(1.0, dirtMod, clamp(vSurface.x, 0.0, 1.0));
-          diffuseColor.rgb *= mix(1.0, rockMod, clamp(vSurface.y, 0.0, 1.0));`
+          diffuseColor.rgb *= mix(1.0, rockMod, clamp(vSurface.y, 0.0, 1.0));
+          float snowBlend = smoothstep(30.0, 41.0, vTerrainWorldPos.y) * (1.0 - clamp(vSurface.y * 1.4, 0.0, 1.0)) * (1.0 - clamp(vSurface.x, 0.0, 1.0));
+          float sDrift = texture2D(uDirtTex, vTerrainWorldPos.xz * 0.085 + vec2(vTerrainWorldPos.y * 0.04, -vTerrainWorldPos.y * 0.025)).r;
+          float sGrain = texture2D(uRockTex, vTerrainWorldPos.xz * 0.28).r;
+          float sWind = 0.5 + 0.5 * sin(vTerrainWorldPos.x * 0.26 + vTerrainWorldPos.z * 0.14 + sDrift * 4.2);
+          float snowTone = clamp(sDrift * 0.45 + sGrain * 0.3 + sWind * 0.25, 0.0, 1.0);
+          vec3 snowTint = mix(vec3(0.78, 0.85, 0.95), vec3(1.04, 1.05, 1.06), smoothstep(0.18, 0.86, snowTone));
+          diffuseColor.rgb *= mix(vec3(1.0), snowTint, snowBlend * 0.78);`
         );
     };
 
