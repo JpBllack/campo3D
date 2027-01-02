@@ -2065,6 +2065,20 @@ export class Props {
       { minX: -2.48, maxX: -1.08, minZ: 2.42, maxZ: 3.0, maxY: 0.85 },
       { minX: 1.28, maxX: 2.36, minZ: 2.42, maxZ: 3.08, maxY: 0.95 },
     ];
+    this._cabinRoof = {
+      peakY,
+      slope: roofRise / roofRun,
+      halfSpan: roofHalfSpan + 0.08,
+      halfDepth: roofDepth * 0.5 + 0.08,
+      mainHalfT: 0.16,
+      awStartZ,
+      awEndZ,
+      awStartY,
+      awSlope: (awStartY - awEndY) / (awEndZ - awStartZ),
+      awHalfW: 3.12,
+      awBotT: 0.22,
+      awTopT: 0.14,
+    };
   }
 
   _resolveCabinCollisions(position, playerRadius) {
@@ -2388,6 +2402,63 @@ export class Props {
     return tmin >= 0 && tmin <= 1 ? tmin : -1;
   }
 
+  _intersectRaySlopedSlab(ox, oy, oz, dx, dy, dz, minX, maxX, minZ, maxZ, yAtZero, slopeX, slopeZ, botT, topT) {
+    let tmin = 0;
+    let tmax = 1;
+
+    if (Math.abs(dx) < 1e-8) {
+      if (ox < minX || ox > maxX) return -1;
+    } else {
+      const inv = 1 / dx;
+      let t1 = (minX - ox) * inv;
+      let t2 = (maxX - ox) * inv;
+      if (t1 > t2) {
+        const tmp = t1;
+        t1 = t2;
+        t2 = tmp;
+      }
+      tmin = Math.max(tmin, t1);
+      tmax = Math.min(tmax, t2);
+      if (tmin > tmax) return -1;
+    }
+
+    if (Math.abs(dz) < 1e-8) {
+      if (oz < minZ || oz > maxZ) return -1;
+    } else {
+      const inv = 1 / dz;
+      let t1 = (minZ - oz) * inv;
+      let t2 = (maxZ - oz) * inv;
+      if (t1 > t2) {
+        const tmp = t1;
+        t1 = t2;
+        t2 = tmp;
+      }
+      tmin = Math.max(tmin, t1);
+      tmax = Math.min(tmax, t2);
+      if (tmin > tmax) return -1;
+    }
+
+    const f0 = oy - (yAtZero + slopeX * ox + slopeZ * oz);
+    const df = dy - (slopeX * dx + slopeZ * dz);
+    if (Math.abs(df) < 1e-8) {
+      if (f0 < -botT || f0 > topT) return -1;
+    } else {
+      const inv = 1 / df;
+      let t1 = (-botT - f0) * inv;
+      let t2 = (topT - f0) * inv;
+      if (t1 > t2) {
+        const tmp = t1;
+        t1 = t2;
+        t2 = tmp;
+      }
+      tmin = Math.max(tmin, t1);
+      tmax = Math.min(tmax, t2);
+      if (tmin > tmax) return -1;
+    }
+
+    return tmin >= 0 && tmin <= 1 ? tmin : -1;
+  }
+
   clipCameraRay(origin, target, padding = 0.32) {
     const segX = target.x - origin.x;
     const segY = target.y - origin.y;
@@ -2397,7 +2468,7 @@ export class Props {
 
     let bestDist = totalLen;
 
-    // 1. Cabana (paredes, chaminé e volumes altos em espaço local)
+    // 1. Cabana (paredes, chaminé, beirais do telhado e toldo da varanda em espaço local)
     if (this.cabinSpot && this._cabinColliders.length > 0) {
       const c = this.cabinSpot;
       const oLoc = this._worldToCabinLocal(origin.x, origin.z);
@@ -2411,14 +2482,56 @@ export class Props {
 
       for (const box of this._cabinColliders) {
         if (box.maxY < 1.35) continue;
-        const t = this._intersectRayAABB(
+        const tPad = this._intersectRayAABB(
           ox, oy, oz, dx, dy, dz,
           box.minX - padding, -0.5, box.minZ - padding,
           box.maxX + padding, box.maxY + padding * 0.6, box.maxZ + padding
         );
-        if (t > 0.04) {
-          const hitD = t * totalLen - 0.12;
+        if (tPad > 0.001) {
+          const hitD = tPad * totalLen - 0.1;
           if (hitD < bestDist) bestDist = hitD;
+        } else {
+          const tTight = this._intersectRayAABB(
+            ox, oy, oz, dx, dy, dz,
+            box.minX - 0.04, -0.5, box.minZ - 0.04,
+            box.maxX + 0.04, box.maxY + 0.04, box.maxZ + 0.04
+          );
+          if (tTight >= 0) {
+            const hitD = tTight * totalLen - padding * 0.75;
+            if (hitD < bestDist) bestDist = hitD;
+          }
+        }
+      }
+
+      const roof = this._cabinRoof;
+      if (roof) {
+        const padXZ = padding;
+        const padY = padding * 0.52;
+        const slabs = [
+          [0, roof.halfSpan, -roof.halfDepth, roof.halfDepth, roof.peakY, -roof.slope, 0, roof.mainHalfT, roof.mainHalfT],
+          [-roof.halfSpan, 0, -roof.halfDepth, roof.halfDepth, roof.peakY, roof.slope, 0, roof.mainHalfT, roof.mainHalfT],
+          [-roof.awHalfW, roof.awHalfW, roof.awStartZ, roof.awEndZ, roof.awStartY + roof.awSlope * roof.awStartZ, 0, -roof.awSlope, roof.awBotT, roof.awTopT],
+        ];
+        for (const [minX, maxX, minZ, maxZ, y0, sx, sz, botT, topT] of slabs) {
+          const tPad = this._intersectRaySlopedSlab(
+            ox, oy, oz, dx, dy, dz,
+            minX - padXZ, maxX + padXZ, minZ - padXZ, maxZ + padXZ,
+            y0, sx, sz, botT + padY, topT + padY
+          );
+          if (tPad > 0.001) {
+            const hitD = tPad * totalLen - 0.08;
+            if (hitD < bestDist) bestDist = hitD;
+          } else {
+            const tTight = this._intersectRaySlopedSlab(
+              ox, oy, oz, dx, dy, dz,
+              minX - 0.03, maxX + 0.03, minZ - 0.03, maxZ + 0.03,
+              y0, sx, sz, botT, topT
+            );
+            if (tTight >= 0) {
+              const hitD = tTight * totalLen - padding * 0.65;
+              if (hitD < bestDist) bestDist = hitD;
+            }
+          }
         }
       }
     }

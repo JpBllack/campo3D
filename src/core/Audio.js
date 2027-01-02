@@ -188,10 +188,11 @@ export class GameAudio {
     }
   }
 
-  _cricket(pan = (Math.random() * 2 - 1) * 0.82) {
-    if (!this.ctx || this.muted || this.paused) return;
+  _cricket(pan = (Math.random() * 2 - 1) * 0.82, volumeScale = 1) {
+    if (!this.ctx || this.muted || this.paused || !this._nightMode) return;
     const chirps = 3 + Math.floor(Math.random() * 3);
-    const base = 3650 + Math.random() * 680;
+    const base = 3450 + Math.random() * 580;
+    const peak = Math.max(0.002, 0.02 * volumeScale);
     const panner = this._createPanNode(pan);
     const dest = panner || this.ambientGain;
     if (panner) panner.connect(this.ambientGain);
@@ -203,7 +204,7 @@ export class GameAudio {
       osc.frequency.setValueAtTime(base, t);
       osc.frequency.exponentialRampToValueAtTime(base * 1.045, t + 0.04);
       gain.gain.setValueAtTime(0.0001, t);
-      gain.gain.exponentialRampToValueAtTime(0.046, t + 0.014);
+      gain.gain.exponentialRampToValueAtTime(peak, t + 0.014);
       gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.054);
       osc.connect(gain).connect(dest);
       osc.start(t);
@@ -214,31 +215,42 @@ export class GameAudio {
   _fireCrackle(intensity = 1, pan = 0) {
     if (!this.ctx || this.muted || this.paused) return;
     const r = Math.random();
-    if (r < 0.45) {
-      // Sopro quente/chiado suave de madeira secando na brasa
-      const vol = Math.min(0.085, 0.018 + intensity * 0.055);
-      this._burst('bandpass', 520 + Math.random() * 420, vol, 0.09 + Math.random() * 0.08, {
-        attack: 0.018,
-        q: 1.1,
+    if (r < 0.42) {
+      // Sopro quente/chiado de labareda e madeira secando na brasa
+      const vol = Math.min(0.32, 0.075 + intensity * 0.22);
+      this._burst('bandpass', 560 + Math.random() * 480, vol, 0.1 + Math.random() * 0.09, {
+        attack: 0.015,
+        q: 0.95,
         pink: true,
         pan,
         target: this.ambientGain,
       });
-    } else if (r < 0.82) {
-      // Fagulha orgânica suave (bem menos aguda e sem clique seco)
-      const sparkVol = Math.min(0.052, 0.012 + intensity * 0.036);
-      this._burst('bandpass', 1800 + Math.random() * 1400, sparkVol, 0.028 + Math.random() * 0.024, {
-        attack: 0.006,
-        q: 1.6,
+    } else if (r < 0.8) {
+      // Estalo/fagulha nítida de madeira queimando
+      const sparkVol = Math.min(0.18, 0.04 + intensity * 0.125);
+      this._burst('bandpass', 1950 + Math.random() * 1450, sparkVol, 0.02 + Math.random() * 0.022, {
+        attack: 0.003,
+        q: 1.8,
         pan,
         target: this.ambientGain,
       });
+      if (intensity > 0.4 && Math.random() < 0.42) {
+        setTimeout(() => {
+          if (!this.ctx || this.muted || this.paused) return;
+          this._burst('bandpass', 2200 + Math.random() * 1300, sparkVol * 0.72, 0.018 + Math.random() * 0.016, {
+            attack: 0.003,
+            q: 2.0,
+            pan,
+            target: this.ambientGain,
+          });
+        }, 45 + Math.random() * 75);
+      }
     } else {
-      // Estalo grave ocasional de lenha cedendo
-      const popVol = Math.min(0.095, 0.024 + intensity * 0.062);
-      this._burst('bandpass', 360 + Math.random() * 260, popVol, 0.05 + Math.random() * 0.035, {
-        attack: 0.008,
-        q: 1.8,
+      // Estalo grave encorpado de lenha cedendo
+      const popVol = Math.min(0.36, 0.09 + intensity * 0.24);
+      this._burst('bandpass', 420 + Math.random() * 340, popVol, 0.045 + Math.random() * 0.032, {
+        attack: 0.005,
+        q: 1.5,
         pink: true,
         pan,
         target: this.ambientGain,
@@ -515,9 +527,10 @@ export class GameAudio {
     // Brasa contínua quente da fogueira com oscilação orgânica
     if (this.emberGain) {
       const flicker = 0.85 + Math.sin(time * 3.1) * 0.1 + Math.sin(time * 7.4) * 0.05;
-      this.emberGain.gain.setTargetAtTime(fireProx * 0.26 * flicker, t, 0.08);
+      const emberLevel = Math.pow(fireProx, 0.85) * 0.88 * flicker;
+      this.emberGain.gain.setTargetAtTime(emberLevel, t, 0.08);
       if (this.emberFilter) {
-        this.emberFilter.frequency.setTargetAtTime(260 + flicker * 140, t, 0.1);
+        this.emberFilter.frequency.setTargetAtTime(340 + flicker * 260, t, 0.1);
       }
       if (this.emberPan) this.emberPan.pan.setTargetAtTime(firePan, t, 0.1);
     }
@@ -528,14 +541,15 @@ export class GameAudio {
     this.nextCricket -= dt;
     this.nextCrackle -= dt;
 
-    // Grilos à noite (com leve variação estéreo e chance de resposta)
+    // Grilos à noite (com redução automática perto do fogo para não abafar a fogueira)
     if (this._nightMode && this.nextCricket <= 0) {
+      const cricketScale = Math.max(0.18, 1 - fireProx * 0.82);
       const pan = (Math.random() * 2 - 1) * 0.82;
-      this._cricket(pan);
-      if (Math.random() < 0.35) {
-        setTimeout(() => this._cricket(-pan * 0.7), 280 + Math.random() * 340);
+      this._cricket(pan, cricketScale);
+      if (Math.random() < 0.25) {
+        setTimeout(() => this._cricket(-pan * 0.7, cricketScale * 0.85), 320 + Math.random() * 380);
       }
-      this.nextCricket = 0.7 + Math.random() * 1.45;
+      this.nextCricket = 1.35 + Math.random() * 1.85;
     }
 
     // Pássaros cantam de dia com mais presença (até vento moderado)
@@ -544,10 +558,10 @@ export class GameAudio {
       if (!this._nightMode && clampedStorm < 0.35) this._bird();
     }
 
-    // Estalar orgânico da fogueira (intervalos longos e irregulares, sem metrônomo)
-    if (fireProx > 0.08 && this.nextCrackle <= 0) {
+    // Estalar vivo da fogueira (mais frequente ao se aproximar, mantendo ritmo orgânico)
+    if (fireProx > 0.05 && this.nextCrackle <= 0) {
       this._fireCrackle(fireProx, firePan);
-      const pause = 0.38 + Math.pow(Math.random(), 1.8) * 1.55;
+      const pause = 0.16 + Math.pow(Math.random(), 1.65) * 0.58;
       this.nextCrackle = pause / Math.max(0.55, fireProx);
     }
   }

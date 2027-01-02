@@ -1098,7 +1098,7 @@ export class Game {
         }
       }
     }
-    const proximity = THREE.MathUtils.clamp(1 - minDist / 16, 0, 1);
+    const proximity = Math.pow(THREE.MathUtils.clamp(1 - minDist / 24, 0, 1), 0.85);
     let pan = 0;
     if (minDist > 0.2 && this.camera) {
       const dx = (bestX - px) / minDist;
@@ -1315,6 +1315,17 @@ export class Game {
 
     this.player.update(dt, this.input, this.playerCamera.yaw, this.props);
     this.landmark.resolve(this.player.position, this.settings.player.radius);
+    const maxSafeR = (this.settings.windBoundary?.maxRadius ?? 214) + 12;
+    if (
+      this._spawnPosition &&
+      (!Number.isFinite(this.player.position.y) ||
+        this.player.position.y < -12 ||
+        Math.hypot(this.player.position.x, this.player.position.z) > maxSafeR)
+    ) {
+      this.respawnPlayer();
+      this.player.windStrength = 0;
+      this._showPickupToast?.('Você foi levado de volta ao ponto inicial.');
+    }
     this.player.group.position.copy(this.player.position);
     if (this.player.consumeAttackStart?.()) {
       this.audio?.swordSwing?.();

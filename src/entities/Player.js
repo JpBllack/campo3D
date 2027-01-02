@@ -1552,10 +1552,40 @@ export class Player {
 
     props.resolveCollisions(pos, cfg.radius, step);
     landmark?.resolve?.(pos, cfg.radius);
-    const limit = this.terrain.getHalfLimit();
-    pos.x = THREE.MathUtils.clamp(pos.x, -limit, limit);
-    pos.z = THREE.MathUtils.clamp(pos.z, -limit, limit);
-    this.windStrength = THREE.MathUtils.clamp((Math.max(Math.abs(pos.x), Math.abs(pos.z)) - limit + 20) / 20, 0, 1);
+    const wb = this.settings.windBoundary;
+    const startR = wb?.startRadius ?? 175;
+    const maxR = Math.min(wb?.maxRadius ?? 214, this.terrain.getHalfLimit() - 4);
+    const distFromCenter = Math.hypot(pos.x, pos.z);
+    if (distFromCenter > startR) {
+      const span = Math.max(1, maxR - startR);
+      const rawT = (distFromCenter - startR) / span;
+      const windT = THREE.MathUtils.clamp(rawT, 0, 1);
+      this.windStrength = windT * windT;
+      const nx = pos.x / distFromCenter;
+      const nz = pos.z / distFromCenter;
+      const nowSec = performance.now() * 0.001;
+      const gust = (Math.sin(nowSec * 2.4) * 0.65 + Math.sin(nowSec * 5.9 + 1.2) * 0.35) * 0.5 + 0.5;
+      const overT = Math.max(0, rawT - 1);
+      const basePush = wb?.pushSpeed ?? 18.0;
+      const gustPush = wb?.gustStrength ?? 4.5;
+      const pushMag = basePush * rawT * rawT + gustPush * windT * gust + overT * 36.0;
+      const pushStep = Math.min(pushMag * dt, Math.max(0, distFromCenter - startR));
+      pos.x -= nx * pushStep;
+      pos.z -= nz * pushStep;
+
+      const outwardVel = this.velocity.x * nx + this.velocity.z * nz;
+      if (outwardVel > 0) {
+        const headwindDrag = 1.4 * rawT + overT * 6.0;
+        const cut = outwardVel * (1 - Math.exp(-headwindDrag * dt));
+        this.velocity.x -= nx * cut;
+        this.velocity.z -= nz * cut;
+      }
+      const windAccel = basePush * 0.25 * rawT * rawT + overT * 20.0;
+      this.velocity.x -= nx * windAccel * dt;
+      this.velocity.z -= nz * windAccel * dt;
+    } else {
+      this.windStrength = 0;
+    }
 
     const ground = this.terrain.getHeight(pos.x, pos.z);
     const support = props.getSupportAt(pos.x, pos.z, pos.y, step, ground, this.terrain.getNormal(pos.x, pos.z));
